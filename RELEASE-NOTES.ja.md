@@ -12,6 +12,7 @@ C 版から取り込んだ変更の詳細は、[C 版の修正一覧](https://gi
 
 | Heath（newedax） | C 版（nikque） | C 版（eval2） |
 |---|---|---|
+| heath.23 | nikque.36 | eval2.23 |
 | heath.22 | nikque.35 | eval2.22 |
 | heath.21 | nikque.34 | eval2.21 |
 | heath.20 | nikque.33 | eval2.20 |
@@ -35,6 +36,36 @@ C 版から取り込んだ変更の詳細は、[C 版の修正一覧](https://gi
 | newedax.3 | nikque.18 | eval2.6 |
 | newedax.2 | nikque.18 | eval2.6 |
 | newedax.1 | nikque.17 | eval2.5 |
+
+---
+
+## v4.5.5-heath.23
+
+[C 版の v4.5.5-nikque.36](https://github.com/Nikque/edax-reversi-AVX/blob/edax-4.5.5-fixes/RELEASE-NOTES.ja.md#v455-nikque36) と同じ直しを入れました。選択なしの完全読みが、v4.5.5-heath.20 の前の速さに戻ります（奥原俊彦さんに知らせていただいた遅れの修正）。
+
+**不具合の修正**
+
+- v4.5.5-heath.20 で手を読む順番を変えてから、選択なしの完全読みが遅くなっていました。64 枠の fforum-40-59 の完全読みで、ノード数が約 4.1% 増え、時間が約 1.05 倍でした。
+- 選択なしの完全読みでは、手を読む順番を heath.20 の前と同じにしました。評価の重みの割り方は 2,1,0、評価値で並べ始める深さは元の表のとおりです。
+- ほかの読み（中盤の読み、選択つきの終盤の読み、probcut の浅い読み）は、heath.20 の並べ方のままです。
+
+**変更**
+
+- ソースの `book.cpp`・`book.h` の作者に Nikque を足しました。
+
+**互換性**
+
+- `eval.dat` と book のファイル形式は前の版と同じです。
+- 中盤の探索の結果（評価値・ノード数）は前の版と同じです。
+- 選択なしの完全読みでは、ノード数が変わります。評価値と最善手は変わりません。
+
+**注意**
+
+- 64 枠と 48 枠の ZIP で、Windows の x64・x86 の実行ファイル 5 本と DLL 3 本は、PGO 付きでビルドしたものです。
+
+**未確認**：48 枠の完全読みの速さ、Windows の PGO 版と AMD の CPU での速さ、実 book、対局での強さ。
+
+[検証記録](docs/validation/newedax.ja.md#v455-heath23)
 
 ---
 

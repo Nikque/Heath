@@ -12,6 +12,7 @@ The table lists corresponding releases. Fixes to shared functionality are carrie
 
 | Heath (newedax) | C (nikque) | C (eval2) |
 |---|---|---|
+| heath.23 | nikque.36 | eval2.23 |
 | heath.22 | nikque.35 | eval2.22 |
 | heath.21 | nikque.34 | eval2.21 |
 | heath.20 | nikque.33 | eval2.20 |
@@ -35,6 +36,36 @@ The table lists corresponding releases. Fixes to shared functionality are carrie
 | newedax.3 | nikque.18 | eval2.6 |
 | newedax.2 | nikque.18 | eval2.6 |
 | newedax.1 | nikque.17 | eval2.5 |
+
+---
+
+## v4.5.5-heath.23
+
+This release takes the fix of [v4.5.5-nikque.36 of the C version](https://github.com/Nikque/edax-reversi-AVX/blob/edax-4.5.5-fixes/RELEASE-NOTES.md#v455-nikque36). Exact searches to the end with no selectivity are as fast again as before v4.5.5-heath.20 (a fix of a slowdown reported by Toshihiko Okuhara).
+
+**Fixes**
+
+- Since the move ordering changed in v4.5.5-heath.20, exact searches with no selectivity were slower. Solving fforum-40-59 with 64 slots searched about 4.1% more nodes and took about 1.05 times as long.
+- Exact searches with no selectivity now order the moves as before heath.20: the weight shifts of the evaluation are 2,1,0, and the lowest depths of the ordering by the evaluation follow the original table.
+- The other searches (the midgame searches, the selective endgame searches and the shallow probcut searches) keep the ordering of heath.20.
+
+**Changes**
+
+- `book.cpp` and `book.h` of the source name Nikque as an author too.
+
+**Compatibility**
+
+- `eval.dat` and the book file format are the same as in the previous version.
+- The results of midgame searches (scores and node counts) are the same as in the previous version.
+- Exact searches with no selectivity search other node counts. Their scores and best moves do not change.
+
+**Notes**
+
+- In the 64-slot and 48-slot ZIPs, the five Windows x64 and x86 executables and the three DLLs are PGO builds.
+
+**Not checked**: the speed of exact searches with 48 slots, the gain of the Windows PGO builds and on AMD CPUs, production books, playing strength.
+
+[Tests and measurements](docs/validation/newedax.en.md#v455-heath23)
 
 ---
 

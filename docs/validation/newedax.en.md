@@ -4,6 +4,14 @@ Tests and measurements done for each version, moved without changes from the for
 
 For what changed, see the [release notes](../../RELEASE-NOTES.md). "Above" and "below" in the text refer to positions in the former document.
 
+## v4.5.5-heath.23
+
+- The fix is the same as in nikque.36 of the C version. Tests with one thread, the AVX-512 build (x86-64-v4), gcc 13 without PGO, on Intel Ice Lake (a Google Cloud n2-highcpu-4).
+- fforum-40-59 with 64 slots (level 60): the previous version searched 26,293,113,890 nodes in 587.0, 582.9, 579.8, 581.7 s. The ordering before heath.20 searched 25,250,316,943 nodes in 560.7, 557.9, 555.8, 555.4 s. This version searched 25,256,484,980 nodes in 557.8, 558.0, 555.7, 555.5 s, 0.956 times as long as the previous version. Every version had 0 errors.
+- 20 midgame positions (20 to 40 empty squares, level 18) searched the same nodes as the previous version (64 slots 29,676,080, 48 slots 26,241,472).
+- The nodes of fforum-20-39 (level 60) grew from 92,469,515 to 94,129,565 (1.8%) with 64 slots, and from 93,641,453 to 94,692,420 (1.1%) with 48 slots, with 0 errors.
+- The speed of fforum-40-59 with 48 slots, of the Windows PGO builds and on AMD CPUs was not measured.
+
 ## v4.5.5-heath.22
 
 - The fix is `08ef4dd`. In the AVX-512 builds, `eval_open()` frees the original weight table after `eval_load()`. The three checks of `tests/regression.cpp` that compare the original weight table call `eval_load()` after `eval_close()`.
