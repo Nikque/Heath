@@ -5,6 +5,7 @@
  *
  * @date 1998 - 2020
  * @author Richard Delorme
+ * @author Nikque
  * @version 4.4
  */
 
