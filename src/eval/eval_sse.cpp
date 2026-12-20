@@ -37,7 +37,31 @@
  */
 static EDAX_FORCE_INLINE void eval_update_sse_parity(int x, unsigned long long f, Eval *eval_out, const Eval *eval_in, const int parity)
 {
-  #ifdef __AVX2__
+  #if defined(__AVX512F__) && defined(__AVX512BW__) && EVAL_SLOTS > 48
+	__m512i f0 = _mm512_loadu_si512((const void *) eval_in->feature.us);
+	__m512i f1 = _mm512_loadu_si512((const void *) (eval_in->feature.us + 32));
+
+	if (parity) {
+		f0 = _mm512_sub_epi16(f0, _mm512_loadu_si512((const void *) EVAL_FEATURE[x].us));
+		f1 = _mm512_sub_epi16(f1, _mm512_loadu_si512((const void *) (EVAL_FEATURE[x].us + 32)));
+
+		foreach_bit (x, f) {
+			f0 = _mm512_add_epi16(f0, _mm512_loadu_si512((const void *) EVAL_FEATURE[x].us));
+			f1 = _mm512_add_epi16(f1, _mm512_loadu_si512((const void *) (EVAL_FEATURE[x].us + 32)));
+		}
+	} else {
+		f0 = _mm512_sub_epi16(f0, _mm512_slli_epi16(_mm512_loadu_si512((const void *) EVAL_FEATURE[x].us), 1));
+		f1 = _mm512_sub_epi16(f1, _mm512_slli_epi16(_mm512_loadu_si512((const void *) (EVAL_FEATURE[x].us + 32)), 1));
+
+		foreach_bit (x, f) {
+			f0 = _mm512_sub_epi16(f0, _mm512_loadu_si512((const void *) EVAL_FEATURE[x].us));
+			f1 = _mm512_sub_epi16(f1, _mm512_loadu_si512((const void *) (EVAL_FEATURE[x].us + 32)));
+		}
+	}
+
+	_mm512_storeu_si512((void *) eval_out->feature.us, f0);
+	_mm512_storeu_si512((void *) (eval_out->feature.us + 32), f1);
+  #elif defined(__AVX2__)
 	__m256i	f0 = eval_in->feature.v16[0];
 	__m256i	f1 = eval_in->feature.v16[1];
 	__m256i	f2 = eval_in->feature.v16[2];

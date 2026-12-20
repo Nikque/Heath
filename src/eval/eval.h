@@ -114,9 +114,34 @@ extern bool EVAL_HAS_MOBILITY;	// the evaluation file has mobility weights
  * EVAL_TILT[ply] == NULL: no table (the sum is used as it is). File "<eval file>.tilt", made by mk_tilt_table.py.
  * Entry i of a table: e at the sum EVAL_TILT_LO + i * EVAL_TILT_STEP, in 1/(128 * 256) disc; linear between the entries.
  */
-enum { EVAL_TILT_LO = -32768, EVAL_TILT_STEP = 16, EVAL_TILT_N = 4097 };
+enum { EVAL_TILT_LO = -32768, EVAL_TILT_STEP = 16, EVAL_TILT_N = 4097, EVAL_TILT_INV_MIN = -65, EVAL_TILT_INV_MAX = 65, EVAL_TILT_INV_N = EVAL_TILT_INV_MAX - EVAL_TILT_INV_MIN + 1 };
 extern const int *EVAL_TILT[61];
 extern bool EVAL_HAS_TILT;
+/** Precomputed exact raw-score thresholds for monotone EVAL_TILT[ply]:
+ *  INV_GE[ply][s - INV_MIN] = smallest raw with tilt(raw) >= s * 128
+ *  INV_LE[ply][s - INV_MIN] = largest  raw with tilt(raw) <= s * 128
+ *  INV_ALPHA[ply][a + 64]   = largest  raw with tilt(raw) <= alphathres(a) */
+extern int EVAL_TILT_INV_GE[61][EVAL_TILT_INV_N];
+extern int EVAL_TILT_INV_LE[61][EVAL_TILT_INV_N];
+extern int EVAL_TILT_INV_ALPHA[61][129];
+static inline int eval_tilt_inv_ge(const int ply, const int s)
+{
+	if (EVAL_TILT[ply] == nullptr) return s * 128;
+	const int c = s < EVAL_TILT_INV_MIN ? EVAL_TILT_INV_MIN : s > EVAL_TILT_INV_MAX ? EVAL_TILT_INV_MAX : s;
+	return EVAL_TILT_INV_GE[ply][c - EVAL_TILT_INV_MIN];
+}
+static inline int eval_tilt_inv_le(const int ply, const int s)
+{
+	if (EVAL_TILT[ply] == nullptr) return s * 128;
+	const int c = s < EVAL_TILT_INV_MIN ? EVAL_TILT_INV_MIN : s > EVAL_TILT_INV_MAX ? EVAL_TILT_INV_MAX : s;
+	return EVAL_TILT_INV_LE[ply][c - EVAL_TILT_INV_MIN];
+}
+static inline int eval_tilt_inv_alpha(const int ply, const int alpha, const int alphathres)
+{
+	if (EVAL_TILT[ply] == nullptr) return alphathres;
+	const int a = alpha < -64 ? -64 : alpha > 64 ? 64 : alpha;
+	return EVAL_TILT_INV_ALPHA[ply][a + 64];
+}
 /** Variant taking the table directly (also used for the second table of NNUE). sum is used as it is if T == nullptr */
 static inline int eval_tilt_apply_table(const int *T, const int sum)
 {

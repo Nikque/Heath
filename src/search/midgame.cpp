@@ -241,124 +241,186 @@ int search_eval_0_parts(Search *search, int *raw)
  * (C = -nnue-lazy, in discs). Move ordering (move.cpp) keeps NN = false, as in v4.5.5-heath.23.
  * score is the value from the point of view of the side to move at the leaf (1/128 disc), in the same direction as alpha and alphathres (the stage that takes the min).
  */
-template <bool NN>
-static int search_eval_1_t(Search *search, int alpha, int beta, unsigned long long moves)
+#if EVAL_MOBILITY
+static inline int mobility_eval_ptr(const short *mob_w, const unsigned long long P, const unsigned long long O)
+{
+	int p, o;
+	EDAX_INLINE_CALLS { p = bit_count(get_moves(P, O)); o = bit_count(get_moves(O, P)); }	// once per leaf: no call
+	if (p > 31) p = 31;
+	if (o > 31) o = 31;
+	return mob_w[p] + mob_w[32 + o];
+}
+#endif
+
+template <int PARITY, bool NN>
+static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha, const int beta, unsigned long long moves)
 {
 	int x, score, bestscore, alphathres;
 	unsigned long long flipped;
 	Eval Ev;
 	V2DI board0;
 
+	bestscore = SCORE_INF * 128;	// min stage
+	if (alpha < SCORE_MIN + 1) alphathres = ((SCORE_MIN + 1) * 128) + 64;
+	else alphathres = (alpha * 128) + 63 + (int) (alpha < 0);	// highest score rounded to alpha
+
+	board0.board = search->board;
+	const int leaf_empties = search->eval.n_empties - 1;
+	const int leaf_ply = 60 - leaf_empties;
+	const int *const tilt_T = EVAL_TILT[leaf_ply];
+#if EVAL_MOBILITY
+	const bool has_mob = EVAL_HAS_MOBILITY;
+	const short *const mob_w = EVAL_MOBILITY_WEIGHT[leaf_ply];
+#endif
+#if EVAL_SLOTS > 48
+	const short *const flat_t = EVAL_FLAT_PLY[leaf_ply];
+	const int flat_s0 = EVAL_FLAT_S0[leaf_ply];
+	const unsigned short *const parent_f = search->eval.feature.us;
+	alignas(64) short parent_w[64];
+	int parent_sum = 0;
+	unsigned long long leaf1_mask = 0;
+	int lin_state = 0;	// 0: first leaf, 1: leaf1 saved in parent_w/parent_sum, 2: parent ready
+#endif
+
+	const bool fast_nn = NN && NNUE_PLY_ON[leaf_ply] && !NNUE_STATS_ON;
+	const bool fast_lin = (!NN || !NNUE_PLY_ON[leaf_ply]) && !NNUE_STATS_ON;
+	const int lazy_discs = options.nnue_lazy;
+	const int raw_alphathres = eval_tilt_inv_alpha(leaf_ply, alpha, alphathres);
+	const int raw_nnue_lo = fast_nn ? eval_tilt_inv_ge(leaf_ply, alpha - lazy_discs) : 0;
+	const int raw_nnue_hi = fast_nn ? eval_tilt_inv_le(leaf_ply, beta + lazy_discs) : 0;
+	const int raw_hi_skip = raw_nnue_hi > raw_alphathres ? raw_nnue_hi : raw_alphathres;
+	const int nnue_hi_score = beta * 128 + lazy_discs * 128;
+	const bool nnue_pre = fast_nn && (NNUE_PLY_PRE[leaf_ply] != 0);
+	const int *const tilt_nn = NNUE_PLY_TILT[leaf_ply];
+	int best_raw = INT_MAX;
+
+	x = NOMOVE;
+	do {
+		do {
+			x = search->empties[x].next;
+		} while (!(moves & x_to_bit(x)));
+
+		moves &= ~x_to_bit(x);
+		flipped = vboard_flip(board0, x);
+		if (flipped == search->board.opponent)
+			return SCORE_MIN;	// wipeout
+
+#if (defined(hasSSE2) || defined(__ARM_NEON)) && !defined(ANDROID)
+		eval_update_sse_parity(x, flipped, &Ev, &search->eval, PARITY);
+#else
+		eval_update_leaf(x, flipped, &Ev, &search->eval);
+#endif
+		SEARCH_UPDATE_EVAL_NODES(search->n_nodes);
+
+#ifdef EVAL_LEAF_HOOK
+		if (eval_leaf_hook) { Board child; board_next(&board0.board, x, &child); eval_leaf_hook(&child); }
+#endif
+#if EVAL_SLOTS > 48
+		if (lin_state == 2) {
+			const unsigned long long cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
+			score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, cmask);
+		} else if (lin_state == 0) {
+			if (moves) {
+				parent_sum = accumlate_eval_flat_save(flat_t, flat_s0, Ev.feature.us, parent_w);
+				leaf1_mask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
+				score = parent_sum;
+				lin_state = 1;
+			} else {
+				score = accumlate_eval_flat(flat_t, flat_s0, Ev.feature.us);
+			}
+		} else if (!moves) {
+			const unsigned long long cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
+			score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, leaf1_mask | cmask);
+		} else {
+			int psum = parent_sum;
+			unsigned long long pm = leaf1_mask;
+			int i;
+			foreach_bit (i, pm) {
+				const short pw = flat_t[EVAL_SLOT_OFFSET[i] + parent_f[i]];
+				psum += pw - parent_w[i];
+				parent_w[i] = pw;
+			}
+			parent_sum = psum;
+			lin_state = 2;
+			const unsigned long long cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
+			score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, cmask);
+		}
+#else
+		score = accumlate_eval(leaf_ply, &Ev);
+#endif
+#if EVAL_MOBILITY
+		if (has_mob) score += mobility_eval_ptr(mob_w, search->board.opponent ^ flipped, search->board.player ^ (flipped | x_to_bit(x)));
+#endif
+		const int raw = score;
+		if (fast_nn) {
+			if (raw > raw_hi_skip) {
+				if (raw < best_raw) best_raw = raw;
+				continue;
+			}
+			if (raw >= raw_nnue_lo && raw <= raw_nnue_hi) {
+				const int r = nnue_residual(&Ev, leaf_empties);
+				score = nnue_pre ? eval_tilt_apply_table(tilt_nn, raw + r) : (eval_tilt_apply_table(tilt_T, raw) + r);
+			} else {
+				score = eval_tilt_apply_table(tilt_T, raw);
+			}
+			if (score < bestscore) bestscore = score;
+		} else if (fast_lin) {
+			if (raw < best_raw) best_raw = raw;
+			if (best_raw <= raw_alphathres) break;
+		} else {
+			score = eval_tilt_apply_table(tilt_T, raw);
+			if (NN) {	// gate (stats enabled)
+				const bool in_ply = NNUE_PLY_ON[leaf_ply];
+				const int lazy = lazy_discs * 128;
+				const bool pass = in_ply && score >= alpha * 128 - lazy && score <= beta * 128 + lazy;
+				++NNUE_STATS.leaves;
+				++NNUE_STATS.by_ply[leaf_ply][0];
+				if (pass) ++NNUE_STATS.by_ply[leaf_ply][1];
+				if (in_ply) {
+					++NNUE_STATS.in_ply;
+					const int d = score < alpha * 128 ? alpha * 128 - score : score > beta * 128 ? score - beta * 128 : 0;
+					const int c = (d + 127) >> 7;
+					++NNUE_STATS.dist[c < 65 ? c : 65];
+					if (pass) ++NNUE_STATS.passed;
+				}
+				if (pass) {
+					const int r = nnue_residual(&Ev, leaf_empties);
+					if (NNUE_PLY_PRE[leaf_ply]) score = eval_tilt_apply_table(tilt_nn, raw + r);
+					else score += r;
+				}
+			} else ++NNUE_STATS.by_ply[leaf_ply][2];
+			if (score < bestscore) bestscore = score;
+		}
+	} while (moves && (bestscore > alphathres));
+
+	if (fast_lin) {
+		bestscore = eval_tilt_apply_table(tilt_T, best_raw);
+	} else if (fast_nn && best_raw < INT_MAX && bestscore > nnue_hi_score) {
+		const int hi_score = eval_tilt_apply_table(tilt_T, best_raw);
+		if (hi_score < bestscore) bestscore = hi_score;
+	}
+
+	if (bestscore >= 0) bestscore += 64; else bestscore -= 64;
+	bestscore /= 128;
+
+	if (bestscore < SCORE_MIN + 1) bestscore = SCORE_MIN + 1;
+	if (bestscore > SCORE_MAX - 1) bestscore = SCORE_MAX - 1;
+
+	return bestscore;
+}
+
+template <bool NN>
+static int search_eval_1_t(Search *search, int alpha, int beta, unsigned long long moves)
+{
+	int bestscore;
+	Eval Ev;
+
 	SEARCH_STATS(++statistics.n_search_eval_1);
 	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);
 
 	if (moves) {
-		bestscore = SCORE_INF * 128;	// min stage
-		if (alpha < SCORE_MIN + 1) alphathres = ((SCORE_MIN + 1) * 128) + 64;
-		else alphathres = (alpha * 128) + 63 + (int) (alpha < 0);	// highest score rounded to alpha
-
-		board0.board = search->board;
-		const int leaf_ply = 60 - search->eval.n_empties + 1;
-#if EVAL_SLOTS > 48
-		const short *const flat_t = EVAL_FLAT_PLY[leaf_ply];
-		const int flat_s0 = EVAL_FLAT_S0[leaf_ply];
-		const unsigned short *const parent_f = search->eval.feature.us;
-		alignas(64) short parent_w[64];
-		int parent_sum = 0;
-		unsigned long long leaf1_mask = 0;
-		int lin_state = 0;	// 0: first leaf, 1: leaf1 saved in parent_w/parent_sum, 2: parent ready
-#endif
-		x = NOMOVE;
-		do {
-			do {
-				x = search->empties[x].next;
-			} while (!(moves & x_to_bit(x)));
-
-			moves &= ~x_to_bit(x);
-			flipped = vboard_flip(board0, x);
-			if (flipped == search->board.opponent)
-				return SCORE_MIN;	// wipeout
-
-			eval_update_leaf(x, flipped, &Ev, &search->eval);
-			SEARCH_UPDATE_EVAL_NODES(search->n_nodes);
-
-#ifdef EVAL_LEAF_HOOK
-			if (eval_leaf_hook) { Board child; board_next(&board0.board, x, &child); eval_leaf_hook(&child); }
-#endif
-#if EVAL_SLOTS > 48
-			if (lin_state == 2) {
-				const unsigned long long cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
-				score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, cmask);
-			} else if (lin_state == 0) {
-				if (moves) {
-					parent_sum = accumlate_eval_flat_save(flat_t, flat_s0, Ev.feature.us, parent_w);
-					leaf1_mask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
-					score = parent_sum;
-					lin_state = 1;
-				} else {
-					score = accumlate_eval_flat(flat_t, flat_s0, Ev.feature.us);
-				}
-			} else if (!moves) {
-				// last leaf (m == 2): update directly from leaf1 without patching parent
-				const unsigned long long cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
-				score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, leaf1_mask | cmask);
-			} else {
-				// lazy patch: convert leaf1's weights into parent's weights once on the 2nd leaf
-				int psum = parent_sum;
-				unsigned long long pm = leaf1_mask;
-				int i;
-				foreach_bit (i, pm) {
-					const short pw = flat_t[EVAL_SLOT_OFFSET[i] + parent_f[i]];
-					psum += pw - parent_w[i];
-					parent_w[i] = pw;
-				}
-				parent_sum = psum;
-				lin_state = 2;
-				const unsigned long long cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
-				score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, cmask);
-			}
-#else
-			score = accumlate_eval(leaf_ply, &Ev);
-#endif
-#if EVAL_MOBILITY
-			if (EVAL_HAS_MOBILITY) score += mobility_eval(60 - search->eval.n_empties + 1, search->board.opponent ^ flipped, search->board.player ^ (flipped | x_to_bit(x)));
-#endif
-			const int raw = score;	// raw value before the table (used by a network added before the table)
-			score = eval_tilt_apply(60 - search->eval.n_empties + 1, score);	// tilt table of the ply, if any: monotone, so the minimum and alphathres keep their meaning
-			if (NN) {	// gate
-				const int leaf_empties = search->eval.n_empties - 1;
-				const bool in_ply = NNUE_PLY_ON[60 - leaf_empties];	// ply covered by the first or the second network
-				const int lazy = options.nnue_lazy * 128;
-				const bool pass = in_ply && score >= alpha * 128 - lazy && score <= beta * 128 + lazy;
-				if (NNUE_STATS_ON) {
-					++NNUE_STATS.leaves;
-					++NNUE_STATS.by_ply[60 - leaf_empties][0];
-					if (pass) ++NNUE_STATS.by_ply[60 - leaf_empties][1];
-					if (in_ply) {
-						++NNUE_STATS.in_ply;
-						const int d = score < alpha * 128 ? alpha * 128 - score : score > beta * 128 ? score - beta * 128 : 0;
-						const int c = (d + 127) >> 7;
-						++NNUE_STATS.dist[c < 65 ? c : 65];
-						if (pass) ++NNUE_STATS.passed;
-					}
-				}
-				if (pass) {	// added before the table: table(raw value + residual); otherwise: table(raw value) + residual
-					const int r = nnue_residual(&Ev, leaf_empties);
-					if (NNUE_PLY_PRE[60 - leaf_empties]) score = eval_tilt_apply_table(NNUE_PLY_TILT[60 - leaf_empties], raw + r);
-					else score += r;
-				}
-			} else if (NNUE_STATS_ON) ++NNUE_STATS.by_ply[61 - search->eval.n_empties][2];	// leaf on a path outside the network (count only)
-
-			if (score < bestscore)
-				bestscore = score;
-		} while (moves && (bestscore > alphathres));
-
-		if (bestscore >= 0) bestscore += 64; else bestscore -= 64;
-		bestscore /= 128;
-
-		if (bestscore < SCORE_MIN + 1) bestscore = SCORE_MIN + 1;
-		if (bestscore > SCORE_MAX - 1) bestscore = SCORE_MAX - 1;
-
+		if (search->eval.n_empties & 1) bestscore = search_eval_1_moves<1, NN>(search, alpha, beta, moves);
+		else bestscore = search_eval_1_moves<0, NN>(search, alpha, beta, moves);
 	} else {
 		moves = get_moves(search->board.opponent, search->board.player);
 		if (moves) {

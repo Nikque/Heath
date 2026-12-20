@@ -492,7 +492,52 @@ Eval_weight (*EVAL_WEIGHT)[EVAL_N_2PLY - 1];	// for 2..53
 /** tilt tables (see eval.h) */
 const int *EVAL_TILT[61];
 bool EVAL_HAS_TILT = false;
+int EVAL_TILT_INV_GE[61][EVAL_TILT_INV_N];
+int EVAL_TILT_INV_LE[61][EVAL_TILT_INV_N];
+int EVAL_TILT_INV_ALPHA[61][129];
 static int *EVAL_TILT_DATA = NULL;
+
+static int eval_tilt_find_ge(const int *T, const int y)
+{
+	if (eval_tilt_apply_table(T, -32768) >= y) return INT_MIN;
+	if (eval_tilt_apply_table(T, 32767) < y) return INT_MAX;
+	int lo = -32768, hi = 32767;
+	while (lo < hi) {
+		const int mid = lo + ((hi - lo) >> 1);
+		if (eval_tilt_apply_table(T, mid) >= y) hi = mid;
+		else lo = mid + 1;
+	}
+	return lo;
+}
+
+static int eval_tilt_find_le(const int *T, const int y)
+{
+	if (eval_tilt_apply_table(T, 32767) <= y) return INT_MAX;
+	if (eval_tilt_apply_table(T, -32768) > y) return INT_MIN;
+	int lo = -32768, hi = 32767;
+	while (lo < hi) {
+		const int mid = lo + ((hi - lo + 1) >> 1);
+		if (eval_tilt_apply_table(T, mid) <= y) lo = mid;
+		else hi = mid - 1;
+	}
+	return lo;
+}
+
+static void eval_tilt_build_inv(void)
+{
+	for (int p = 0; p < 61; ++p) {
+		const int *T = EVAL_TILT[p];
+		if (T == nullptr) continue;
+		for (int s = EVAL_TILT_INV_MIN; s <= EVAL_TILT_INV_MAX; ++s) {
+			EVAL_TILT_INV_GE[p][s - EVAL_TILT_INV_MIN] = eval_tilt_find_ge(T, s * 128);
+			EVAL_TILT_INV_LE[p][s - EVAL_TILT_INV_MIN] = eval_tilt_find_le(T, s * 128);
+		}
+		for (int a = -64; a <= 64; ++a) {
+			const int at = (a < SCORE_MIN + 1) ? (((SCORE_MIN + 1) * 128) + 64) : ((a * 128) + 63 + (int) (a < 0));
+			EVAL_TILT_INV_ALPHA[p][a + 64] = eval_tilt_find_le(T, at);
+		}
+	}
+}
 
 static void eval_tilt_close(void)
 {
@@ -555,6 +600,7 @@ static void eval_tilt_open(const char *file)
 	fclose(f);
 	for (int p = 0; p < 61; ++p) EVAL_TILT[p] = flag[p] ? EVAL_TILT_DATA + (size_t) p * EVAL_TILT_N : nullptr;
 	EVAL_HAS_TILT = n_table > 0;
+	eval_tilt_build_inv();
 	info("<Tilt tables of %d plies loaded from %s>\n", n_table, name);
 	free(name);
 }
