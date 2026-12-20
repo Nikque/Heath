@@ -152,7 +152,7 @@ void options_usage(void)
 		"  -nnue-tilt <file|off>         second tilt table for the networks whose header asks for it (<eval file>.tilt.nn).\n"
 		"  -nnue-pre <auto/on/off>       add the residual before the tilt table (auto: as the header of the network says).\n"
 		"  -nnue-lazy <C>                run the network at the leaves within C discs of the window (5; 0: never).\n"
-		"  -nnue-end <on/sel/off>        sel: no network in the searches to the end at 100%; off: nor at any selectivity (on).\n"
+		"  -nnue-end <on/sel/off>        sel: no network in the searches to the end at 100%%; off: nor at any selectivity (on).\n"
 		"  -nnue-stats <on/off>          print the counts of the leaves and of the network runs (1 thread; off).\n"
 		"  -pc-r <x>                     probcut: factor of the margins (0.95 with a residual network, else 1).\n"
 		"  -pc-tt <on/off>               probcut: no shallow search when the hash table decides it (on with a residual network, else off).\n"
