@@ -623,12 +623,12 @@ void search_setup(Search *search)
 
 	// init the evaluation function
 	eval_set(&search->eval, &search->board);
-	search->nnue_skip = false; // 12/18 nnend (set by the searches of the root; search_clone copies it from the master)
+	search->nnue_skip = false; // (set by the searches of the root; search_clone copies it from the master)
 }
 
 /**
- * 12/18 nnend：根の読み（深さ・選択度、根の空き）で、その木の葉で網を呼ばないか（-nnue-end）。
- * on：呼ぶ（今と同じ）。sel：最後まで読む選択度 100% の読みでは呼ばない。off：最後まで読む読みでは選択度によらず呼ばない。
+ * Whether the network is not called at the leaves of a tree, given the root search (depth, selectivity, root empties) (-nnue-end).
+ * on: call it (as in v4.5.5-heath.23). sel: not called in a search to the end at 100% selectivity. off: not called in any search to the end, whatever the selectivity.
  */
 bool search_nnue_skip(const int depth, const int selectivity, const int n_empties)
 {
@@ -662,7 +662,7 @@ void search_clone(Search *search, Search *master)
 	search->depth_pv_extension = master->depth_pv_extension;
 	search->time = master->time;
 	search->height = master->height;
-	search->nnue_skip = master->nnue_skip; // 12/18 nnend
+	search->nnue_skip = master->nnue_skip;
 	search->lazy_helper = false; // (set again by lazy_start() for a helper)
 	search->pv_dev[search->height] = master->pv_dev[master->height];
 	search->allow_node_splitting = master->allow_node_splitting;
@@ -973,7 +973,7 @@ void search_time_init(Search *search)
 		}
 	}
 	search->time.extended = false;
-	search->time.kind_changed = false; // (extfix)
+	search->time.kind_changed = false;
 	search->time.can_update = true;
 }
 
@@ -1014,7 +1014,7 @@ void search_time_reset(Search *search, const Board *initial_board)
 		}
 	}
 	search->time.extended = false;
-	search->time.kind_changed = false; // (extfix)
+	search->time.kind_changed = false;
 	search->time.can_update = true;
 }
 
@@ -1090,7 +1090,7 @@ void search_check_timeout(Search *search)
 				if ((!master->time.extended && master->time.can_update)
 				&& (result->bound[result->move].lower < result->score || result->depth == 0)) {
 					if (search_time_ext_on(master)) { // time_ext: a fail low gets the longest time, to end its iteration
-						// extfix (12/18): not when the iteration changed its kind (midgame -> depth = empties): the midgame value
+						// not when the iteration changed its kind (midgame -> depth = empties): the midgame value
 						// leans with the parity of the depth, so the drop to the first value of the other kind is no danger sign
 						if (!(options.time_ext_samekind && master->time.kind_changed)) {
 							master->time.extended = true;

@@ -106,7 +106,7 @@ extern bool EVAL_HAS_MOBILITY;	// the evaluation file has mobility weights
 #endif
 
 /**
- * tilt tables (12/16): for the plies whose weights are those of a density-ratio ("tilt") model written as v = a + s f,
+ * tilt tables: for the plies whose weights are those of a density-ratio ("tilt") model written as v = a + s f,
  * the sum v of the weights (1/128 disc) is read through the table of the ply: e(f), f = (v - a) / s.
  * EVAL_TILT[ply] == NULL: no table (the sum is used as it is). File "<eval file>.tilt", made by mk_tilt_table.py.
  * Entry i of a table: e at the sum EVAL_TILT_LO + i * EVAL_TILT_STEP, in 1/(128 * 256) disc; linear between the entries.
@@ -114,7 +114,7 @@ extern bool EVAL_HAS_MOBILITY;	// the evaluation file has mobility weights
 enum { EVAL_TILT_LO = -32768, EVAL_TILT_STEP = 16, EVAL_TILT_N = 4097 };
 extern const int *EVAL_TILT[61];
 extern bool EVAL_HAS_TILT;
-/** 12/18 nnpre：表を直に渡す形（NNUE の 2 つ目の表にも使う）。T == nullptr なら sum のまま */
+/** Variant taking the table directly (also used for the second table of NNUE). sum is used as it is if T == nullptr */
 static inline int eval_tilt_apply_table(const int *T, const int sum)
 {
 	if (T == nullptr) return sum;
@@ -134,22 +134,22 @@ static inline int eval_tilt_apply(const int ply, const int sum)
 }
 
 /**
- * 12/18 枝 mpc：MPC の係数を、重みの隣の文字のファイル "<eval file>.mpc"（または -pc-file の名）から読む。
- * ファイルが無い・-pc-file off の時は loaded == false で、今の式（probcut_sigma・eval_sigma、偏りなし）のまま。
- * 添字 kind：0 = 中盤の読み（深さ < 空き）、1 = 最後まで読む選択的な読み（深さ = 空き）。
- * σ は深い値の単位（石）。幅は今と同じく probcut_refit_t[選択度] × pc-r などの倍率 × σ。
- * 偏り：深い値 ≈ a × 浅い値 + b。形は tools の mpcfit.py が書く（ファイルの頭の説明を参照）。
+ * Reads the MPC coefficients from the text file "<eval file>.mpc" next to the weights (or the name given by -pc-file).
+ * If there is no file, or with -pc-file off, loaded == false and the current formula (probcut_sigma, eval_sigma, no bias) is kept.
+ * Index kind: 0 = midgame search (depth < empties), 1 = selective search to the end (depth = empties).
+ * sigma is in discs of the deep value. The width is, as in v4.5.5-heath.23, probcut_refit_t[selectivity] * multipliers such as pc-r * sigma.
+ * Bias: deep value ~ a * shallow value + b. The file is written by mpcfit.py in tools (see the description at the head of the file).
  */
 typedef struct ProbcutModel {
 	bool loaded;
 	bool has_sigma[2], has_gate[2], has_bias[2], has_gate_bias[2], has_static;
-	float sigma[2][61][61];	/**< [kind][空き][深さ]：浅い読み → 深い読みの残差の σ */
-	float gate[2][61][61];	/**< [kind][空き][深さ]：静的評価 → 深い読みの残差の σ（門の幅） */
-	float bias_a[2][61], bias_b[2][61];	/**< [kind][空き]：深い値 ≈ a × 浅い値 + b */
-	float gate_a[2][61], gate_b[2][61];	/**< [kind][空き]：深い値 ≈ a × 静的評価 + b（門） */
-	float static_sigma[61], static_a[61], static_b[61];	/**< 終盤の静的カット：最後まで読んだ値 ≈ a × 静的評価 + b、幅 σ */
-	double up[2], low[2];	/**< [kind]：上側（β 切り）・下側（α 切り）の幅の倍率 */
-	double bias_limit[2];	/**< [kind]：偏りの傾き a を掛ける浅い値の範囲 |x| ≤ L（0 は頭打ちなし）。外は x + (a−1)·(±L) + b */
+	float sigma[2][61][61];	/**< [kind][empties][depth]: sigma of the residual, shallow search -> deep search */
+	float gate[2][61][61];	/**< [kind][empties][depth]: sigma of the residual, static evaluation -> deep search (gate width) */
+	float bias_a[2][61], bias_b[2][61];	/**< [kind][empties]: deep value ~ a * shallow value + b */
+	float gate_a[2][61], gate_b[2][61];	/**< [kind][empties]: deep value ~ a * static evaluation + b (gate) */
+	float static_sigma[61], static_a[61], static_b[61];	/**< endgame static cut: value to the end ~ a * static evaluation + b, width sigma */
+	double up[2], low[2];	/**< [kind]: width multipliers of the upper (beta cut) and lower (alpha cut) sides */
+	double bias_limit[2];	/**< [kind]: range of shallow values |x| <= L to which the bias slope a applies (0: no clamp). Outside: x + (a-1)*(+-L) + b */
 } ProbcutModel;
 extern ProbcutModel PROBCUT_MODEL;
 

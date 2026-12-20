@@ -19,12 +19,12 @@
 
 /* move generation */
 #include "core/board.cpp"
-#include "eval/eval_endorder.cpp"	// 12/18 endorder
+#include "eval/eval_endorder.cpp"
 #include "core/move.cpp"
 
 /* eval & search */
 #include "eval/eval.cpp"
-#include "eval/eval_nnue.cpp"	// 12/18 nnue
+#include "eval/eval_nnue.cpp"
 #include "core/hash.cpp"
 #include "search/ybwc.cpp"
 #include "search/search.cpp"

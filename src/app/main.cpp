@@ -13,7 +13,7 @@
 #include "protocol/cassio.h"
 #include "core/hash.h"
 #include "eval/eval.h"
-#include "eval/eval_nnue.h"	// 12/18 nnue
+#include "eval/eval_nnue.h"
 #include "app/obftest.h"
 #include "util/options.h"
 #include "app/perft.h"
@@ -113,7 +113,7 @@ int main(int argc, char **argv)
 	char *eval_convert_file[2] = {NULL, NULL};
 	int n_bench = 0;
 	char *tilt_check_file = NULL;
-	int nnue_selftest_n = 0;	// 12/18 nnue
+	int nnue_selftest_n = 0;
 
 	// options.n_task default to system cpu number
 	options.n_task = get_cpu_number();
@@ -152,7 +152,7 @@ int main(int argc, char **argv)
 		else if (string_is(arg, "wtest") && argv[i + 1]) wthor_file = argv[++i];
 		else if (string_is(arg, "bench") && argv[i + 1]) n_bench = atoi(argv[++i]);
 		else if (string_is(arg, "tilt-check") && argv[i + 1]) tilt_check_file = argv[++i];
-		else if (string_is(arg, "nnue-selftest") && argv[i + 1]) nnue_selftest_n = atoi(argv[++i]);	// 12/18 nnue
+		else if (string_is(arg, "nnue-selftest") && argv[i + 1]) nnue_selftest_n = atoi(argv[++i]);
 		else if (string_is(arg, "book-convert") && argv[i + 1] && argv[i + 2]) { book_convert_file[0] = argv[++i]; book_convert_file[1] = argv[++i]; }
 		else if (string_is(arg, "eval-convert") && argv[i + 1] && argv[i + 2]) { eval_convert_file[0] = argv[++i]; eval_convert_file[1] = argv[++i]; }
 		else if (string_is(arg, "count") && argv[i + 1]) {
@@ -195,7 +195,7 @@ int main(int argc, char **argv)
 	bool solve_failed = false;
 	// -tilt-check <file>: a line "<64 squares> <side>" (as the OBF files) by position; prints ply, the sum of the
 	// weights and the value after the tilt table (1/128 disc), and the score of search_eval_0
-	if (nnue_selftest_n > 0) {	// 12/18 nnue：参照と速い版の突き合わせ
+	if (nnue_selftest_n > 0) {	// compare the reference and the fast implementation
 		solve_failed = nnue_selftest(nnue_selftest_n) != 0;
 	} else
 	if (tilt_check_file) {
@@ -212,11 +212,11 @@ int main(int argc, char **argv)
 			int raw;
 			const int mapped = search_eval_0_parts(&search, &raw);
 			printf("%d %d %d %d %d", 60 - search.eval.n_empties, raw, mapped, search_eval_0(&search), EVAL_TILT[60 - search.eval.n_empties] != nullptr);
-			if (NNUE_LOADED) {	// 12/18 nnue：網があれば残差（門は掛けず常に網）と足した値（1/128 石）。網の手数の外は 0
+			if (NNUE_LOADED) {	// with a network: the residual (always evaluated, no gate) and the summed value (1/128 disc); 0 outside the plies of the network
 				const int res = nnue_residual(&search.eval, search.eval.n_empties);
-				const int ply = 60 - search.eval.n_empties;	// 12/18 nnpre：前に足す形なら 表(生の値＋残差)
+				const int ply = 60 - search.eval.n_empties;	// if added before the table: table(raw value + residual)
 				printf(" %d %d", res, NNUE_PLY_PRE[ply] ? eval_tilt_apply_table(NNUE_PLY_TILT[ply], raw + res) : mapped + res);
-				if (getenv("HEATH_NNUE_DETAIL")) {	// 確かめの例との突き合わせ用：o（1/8192）と u[64]
+				if (getenv("HEATH_NNUE_DETAIL")) {	// for comparison with reference samples: o (1/8192) and u[64]
 					unsigned short u[64];
 					printf(" %d", nnue_debug(&search.eval, search.eval.n_empties, u));
 					for (int k = 0; k < 64; ++k) printf(" %d", u[k]);

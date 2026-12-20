@@ -1,12 +1,12 @@
 /**
  * @file eval_endorder.h
  *
- * @brief 終盤の手の並べ替え用の軽い評価（12/18 枝 endorder）。
+ * @brief Light evaluation for endgame move ordering.
  *
- * 4 つの形（各 10 マス、3^10 = 59,049 通り、手数共通、16 ビット）を 4 つの向きで足す。
- * 表は自前の完全読みの局面（V100）から線形の最小 2 乗で学ぶ（analysis-fable/decision/fix1218/endorder/train_endorder.py）。
- * 表のファイル（-endorder-file）が無ければ何もしない（既定：節点も土台と同じ）。
- * 値の単位：1 石 = 64（ENDORDER_SCALE）。手番の側から見た最終石差の見込み。
+ * Sums 4 patterns (10 squares each, 3^10 = 59,049 configurations, shared by all plies, 16 bits) over 4 orientations.
+ * The table is learned by linear least squares from our own exactly solved positions.
+ * Does nothing without a table file (-endorder-file); by default the node counts are the same as in v4.5.5-heath.23.
+ * Unit: 1 disc = 64 (ENDORDER_SCALE). Expected final disc difference from the point of view of the side to move.
  */
 
 #ifndef EDAX_EVAL_ENDORDER_H
@@ -14,7 +14,7 @@
 
 #include <stdbool.h>
 
-/** 形の数・1 つの形のマス・1 つの形の通り数 */
+/** Number of patterns, squares per pattern, configurations per pattern */
 enum {
 	ENDORDER_N_PATTERNS = 4,
 	ENDORDER_N_SYMS = 4,
@@ -23,16 +23,16 @@ enum {
 	ENDORDER_SCALE = 64
 };
 
-/** 表が読み込まれ、使える時 true */
+/** true when the table is loaded and usable */
 extern bool endorder_loaded;
 
 bool endorder_load(const char *file);
 void endorder_init_masks(void);
 int endorder_eval(unsigned long long P, unsigned long long O);
 
-/** -endorder-probe-stats：並べで数えた節点の和（1 スレッドの時だけ正しい） */
-extern unsigned long long endorder_probe_nodes;		/**< 速い並べ（空き 14 以下）の下見の数 */
-extern unsigned long long endorder_probe_nodes_mid;	/**< 中盤の並べ（評価・浅い読み）で数えた節点 */
+/** -endorder-probe-stats: total of the nodes counted in ordering (correct only with one thread) */
+extern unsigned long long endorder_probe_nodes;		/**< number of probes of the fast ordering (14 empties or fewer) */
+extern unsigned long long endorder_probe_nodes_mid;	/**< nodes counted in the midgame ordering (evaluation, shallow search) */
 void endorder_stats_at_exit(void);
 
 #endif

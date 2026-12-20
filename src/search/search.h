@@ -92,7 +92,7 @@ typedef struct Search {
 	volatile int n_child;                         /**< search child number */
 
 	int depth;                                    /**< depth level */
-	bool nnue_skip;                               /**< 12/18 nnend: no network at the leaves of this search (set for each search of the root by search_nnue_skip(), copied by search_clone) */
+	bool nnue_skip;                               /**< no network at the leaves of this search (set for each search of the root by search_nnue_skip(), copied by search_clone) */
 	int selectivity;                              /**< selectivity level */
 	int probcut_level;                            /**< probcut recursivity level */
 	int depth_pv_extension;                       /**< depth for pv_extension */
@@ -110,7 +110,7 @@ typedef struct Search {
 		long long  target;                        /**< no new iteration that does not fit in it (time_ext; 0: not set) */
 		long long  last_iter, prev_iter;          /**< times of the last two iterations (time_ext) */
 		long long  iter_start;                    /**< time when the current iteration began (time_ext) */
-		bool kind_changed;                        /**< extfix (12/18): this iteration is of another kind than the last (midgame -> depth = empties): with -time-ext-samekind no stretch on a fail low */
+		bool kind_changed;                        /**< this iteration is of another kind than the last (midgame -> depth = empties): with -time-ext-samekind no stretch on a fail low */
 	} time;                                       /**< time */
 	MoveList movelist;                            /**< list of moves */
 	int height;                                   /**< search height from root */
@@ -154,7 +154,7 @@ extern const unsigned long long quadrant_mask[];
 extern const Selectivity selectivity_table[];
 extern const double probcut_refit_t[];
 extern const int NO_SELECTIVITY;
-bool search_nnue_skip(const int depth, const int selectivity, const int n_empties); // 12/18 nnend
+bool search_nnue_skip(const int depth, const int selectivity, const int n_empties);
 extern const signed char NWS_STABILITY_THRESHOLD[];
 extern const signed char PVS_STABILITY_THRESHOLD[];
 extern const unsigned char SQUARE_TYPE[];

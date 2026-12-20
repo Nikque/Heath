@@ -103,7 +103,7 @@ typedef struct {
 	double time_ext_max;                  /**< longest stretch of the time of a move (x its time) */
 	double time_ext_h;                    /**< part of the estimated next iteration that must fit to start it */
 	bool time_stop_master;                /**< a split search compares the time with the times of the master, not with its own copy (the default; false: as up to heath.19) */
-	bool time_ext_samekind;               /**< extfix (12/18): no time_ext stretch on a fail low in an iteration of another kind than the last (midgame -> depth = empties); off by default */
+	bool time_ext_samekind;               /**< no time_ext stretch on a fail low in an iteration of another kind than the last (midgame -> depth = empties); off by default */
 	int sort_eval_shift[3];               /**< move sorting: right shift of the eval weight for sort depths 0, 1-2, 3+ (1,0,0; an exact search to the end: 2,1,0) */
 	int sort_min_depth;                   /**< move sorting: lowest depth of the sorting with an evaluation (7; 0 = the table, as an exact search to the end) */
 	bool split_probe;                     /**< split the nodes of probcut searches between threads (true as before) */
@@ -119,33 +119,33 @@ typedef struct {
 	double pc_mob[3][3];                  /**< probcut: factor a + b log(own moves) + c log(opponent moves) for up to 34, 46 and 60 empties, off with 0,0,0 */
 	bool pc_gate;                         /**< probcut: the evaluation decides whether a shallow search is tried (false: always tried, to count) */
 	bool pc_r_set, pc_slope_set, pc_tt_set; /**< probcut: pc_r, pc_slope, pc_tt given by the user (else options_network_defaults() chooses them) */
-	bool pc_tt;                           /**< 12/19 nnpc：置換表の項目だけで MPC の下読みの結論が決まる時は下読みをしない（既定 off） */
-	bool pc_nn;                           /**< 12/19 nnpc：MPC の門の評価に NNUE（門の閾値から nnue-lazy 石以内の時、既定 off） */
-	double pc_r_nn;                       /**< 12/19 nnpc：両方の葉が NNUE の手数の対（終盤は下読みの葉）の MPC の幅の倍率（既定 1） */
-	double pc_r_x;                        /**< 12/19 nnpc：下読みの葉は網の外・深い葉は網の中の中盤の対の幅の倍率（既定 1） */
-	/* 12/18 枝 mpc：既定では土台（5c969e1）と節点まで同じ */
-	char *pc_file;                        /**< probcut：係数のファイル（NULL・auto：重みの隣の <eval>.mpc があれば読む、off：読まない、他：その名） */
-	double pc_ul[4];                      /**< probcut：中盤の上側・下側、終盤の上側・下側の幅の倍率（0：ファイルの値、無ければ 1） */
-	double pc_static_z;                   /**< probcut：終盤（深さ = 空き）の静的評価だけのカットの幅（σ の何倍、0：しない） */
-	int pc_static_maxsel;                 /**< probcut：静的カットを使う最も高い選択度（0 = 73% … 4 = 99%） */
+	bool pc_tt;                           /**< probcut: no shallow search when the hash table entry alone decides it (default: on when a residual network is used, else off) */
+	bool pc_nn;                           /**< probcut: NNUE in the evaluation of the MPC gate, when the linear value is within nnue-lazy discs of the gate thresholds (default off) */
+	double pc_r_nn;                       /**< probcut: factor of the MPC width for pairs whose two leaves are at NNUE plies (for the endgame, the shallow-search leaf) (default 1) */
+	double pc_r_x;                        /**< probcut: factor of the width for midgame pairs whose shallow-search leaf is outside the network and whose deep leaf is inside (default 1) */
+	/* MPC coefficient file: by default the nodes are the same as in v4.5.5-heath.23 */
+	char *pc_file;                        /**< probcut: coefficient file (NULL, auto: read <eval>.mpc next to the weights if it exists; off: do not read; other: that name) */
+	double pc_ul[4];                      /**< probcut: width multipliers of the midgame upper and lower sides, then of the endgame upper and lower sides (0: the value in the file, or 1 if none) */
+	double pc_static_z;                   /**< probcut: width of the endgame (depth = empties) cut by the static evaluation alone, in sigma (0: none) */
+	int pc_static_maxsel;                 /**< probcut: highest selectivity at which the static cut is used (0 = 73% ... 4 = 99%) */
 	int lmr;                              /**< late move reductions: 0 off, 1 outside probcut searches, 2 everywhere */
 	int lazy;                             /**< helper tasks searching the root deeper (filling the hash table): 0 off, LAZY_AUTO auto */
 	int lazy_min;                         /**< lazy helpers: lowest depth of an iteration with helpers */
-	/* 12/18 枝 endorder：終盤の並べ替えの表（既定は表なし＝土台と節点まで同じ） */
-	char *endorder_file;                  /**< 表のファイル（4 × 59,049 の int16）。NULL なら使わない */
-	int endorder_empties[2];              /**< 表を足す空きの範囲（NWS_endgame・NWS_endgame_local の並べ、既定 7,14） */
-	int endorder_w;                       /**< 表の 1 石あたりの重み（着手数 1 つ = 32768、既定 16384） */
-	int endorder_mid;                     /**< 最後まで読む中盤の節点で、空きがこれ以下なら浅い読みの代わりに表で並べる（0 = しない） */
-	bool endorder_probe_stats;            /**< 並べの下見・浅い読みで数えた節点を別に積み、終わりに出す（1 スレッドの比べ用、既定 off。木は変えない） */
-	/* 12/18 枝 nnue：残差の網（既定は網なし＝土台と節点まで同じ） */
-	char *nnue_file;                      /**< 網のファイル（NULL：環境変数 HEATH_NNUE_FILE、それも無く nnue_lazy > 0 なら <eval file>.nn、off：読まない） */
-	char *nnue_lo_file;                   /**< 12/18 nnlo：2 つ目の網（24〜35 手など。NULL：環境変数 HEATH_NNUE_LO_FILE、それも無く nnue_lazy > 0 なら <eval file>.nnlo、off：読まない） */
-	char *nnue_tilt_file;                 /**< 12/18 nnpre：2 つ目の表（s＋r 用、.tilt と同じ形。NULL：環境変数 HEATH_NNUE_TILT_FILE、それも無く nnue_lazy > 0 なら <eval file>.tilt.nn、off：読まない） */
-	int nnue_lazy;                        /**< 門の幅 C（石）：探索の葉の線形の値が [alpha − C, beta + C] の時だけ網を動かす。0 = 網を使わない */
-	int nnue_end;                         /**< 12/18 nnend：2 = on（既定、今と同じ）、1 = sel（根が選択度 100% の最後まで読む読みの木では網を呼ばない）、0 = off（根が深さ ≥ 空きの読みの木では呼ばない） */
-	bool nnue_stats;                      /**< 葉・門を通った葉・網を動かした葉の数を終わりに出す（1 スレッドの比べ用、既定 off。木は変えない） */
-	int nnue_pre;                         /**< 12/18 nnpre：2 = auto（網の頭の mode、既定）、1 = on（全部の網を表の前に足す）、0 = off（全部の網を表の後に足す） */
-	// rootsel (12/18 3b): only with a time (not with -l); 0 = off, the same nodes as before
+	/* endgame move-ordering table (default: no table, the same nodes as in v4.5.5-heath.23) */
+	char *endorder_file;                  /**< table file (4 x 59,049 int16). NULL: not used */
+	int endorder_empties[2];              /**< range of empties in which the table is added (ordering in NWS_endgame and NWS_endgame_local, default 7,14) */
+	int endorder_w;                       /**< weight of the table per disc (one move = 32768, default 16384) */
+	int endorder_mid;                     /**< in a midgame node of a search to the end with at most this many empties, order by the table instead of a shallow search (0 = never) */
+	bool endorder_probe_stats;            /**< count the nodes of ordering probes and shallow searches separately and print them at exit (for one-thread comparisons, default off; the tree is unchanged) */
+	/* residual network (used when a network file is found next to the weights) */
+	char *nnue_file;                      /**< network file (NULL: environment variable HEATH_NNUE_FILE, else <eval file>.nn if nnue_lazy > 0; off: do not read) */
+	char *nnue_lo_file;                   /**< second network (for plies such as 24 to 35; NULL: environment variable HEATH_NNUE_LO_FILE, else <eval file>.nnlo if nnue_lazy > 0; off: do not read) */
+	char *nnue_tilt_file;                 /**< second table (for s + r, the same form as .tilt; NULL: environment variable HEATH_NNUE_TILT_FILE, else <eval file>.tilt.nn if nnue_lazy > 0; off: do not read) */
+	int nnue_lazy;                        /**< gate width C (discs): the network is run only when the linear value of a search leaf is within [alpha - C, beta + C] (default 5; 0 = no network) */
+	int nnue_end;                         /**< 2 = on (default, as in v4.5.5-heath.23), 1 = sel (no network in a tree whose root is a search to the end at 100% selectivity), 0 = off (no network in a tree whose root search has depth >= empties) */
+	bool nnue_stats;                      /**< print at exit the numbers of leaves, of leaves through the gate and of leaves where the network ran (for one-thread comparisons, default off; the tree is unchanged) */
+	int nnue_pre;                         /**< 2 = auto (the mode in the header of the network, default), 1 = on (add all networks before the table), 0 = off (add all networks after the table) */
+	// root iteration options: only with a time (not with -l); 0 = off, the same nodes as v4.5.5-heath.23
 	int rs_verify;                        /**< midgame iteration of this depth or more: searched again at the same depth at 87% */
 	int rs_verify2;                       /**< midgame iteration of this depth or more: also at 95% */
 	int rs_change;                        /**< midgame iteration of this depth or more whose best move changed (or narrow, rs_gap): searched again at rs_change_sel */

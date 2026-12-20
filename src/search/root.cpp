@@ -340,7 +340,7 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 	Eval eval0;
 	Board board0;
 	long long nodes_org = search_count_nodes(search);
-	search->nnue_skip = search_nnue_skip(depth, search->selectivity, search->eval.n_empties); // 12/18 nnend
+	search->nnue_skip = search_nnue_skip(depth, search->selectivity, search->eval.n_empties);
 	assert(alpha < beta);
 	assert(SCORE_MIN <= alpha && alpha <= SCORE_MAX);
 	assert(SCORE_MIN <= beta && beta <= SCORE_MAX);
@@ -742,7 +742,7 @@ static void lazy_start(Search *search, const int depth, const bool selective, co
  * @return true to go on.
  */
 /**
- * @brief extfix (12/18): mark an iteration that is of another kind than the last (midgame -> depth = empties).
+ * @brief Mark an iteration that is of another kind than the last (midgame -> depth = empties).
  *
  * @param search Search, with the depth of the iteration to come.
  * @param last_kind kind of the last value (-1: none; 0: midgame; 1: depth = empties), updated.
@@ -766,9 +766,9 @@ static bool root_continue(Search *search)
 }
 
 /**
- * @brief rootsel (12/18 3b): the search has a time (a move of a game, or pondering in a timed game), not a level only.
+ * @brief The search has a time (a move of a game, or pondering in a timed game), not a level only.
  *
- * With -l (no time) the iterations are as before: the comparisons at a level keep their base.
+ * With -l (no time) the iterations are as in v4.5.5-heath.23: the comparisons at a level are unchanged.
  * @param search Search.
  * @return true when the options rs-* may change the iterations.
  */
@@ -778,7 +778,7 @@ static bool rootsel_timed(const Search *search)
 }
 
 /**
- * @brief rootsel: does a move other than the best one score best - gap or more (at the depth of the iteration) ?
+ * @brief Does a move other than the best one score best - gap or more (at the depth of the iteration) ?
  *
  * The bounds that PVS_root leaves to the other moves are those of null windows at the score of the best move (about
  * that score): they tell nothing of the gap. So the other moves are searched again, one by one, with a null window
@@ -820,7 +820,7 @@ static bool rootsel_narrow(Search *search, const int gap)
 }
 
 /**
- * @brief rootsel: the selectivity to which a midgame iteration is searched again at the same depth.
+ * @brief The selectivity to which a midgame iteration is searched again at the same depth.
  *
  * @param search Search, after the iteration at its depth.
  * @param prev_move Best move before the iteration.
@@ -847,7 +847,7 @@ static int rootsel_verify_selectivity(Search *search, const int prev_move, const
 }
 
 /**
- * @brief rootsel: an iteration that checks the last one (same depth, more selectivity) ended: one more ?
+ * @brief An iteration that checks the last one (same depth, more selectivity) ended: one more ?
  *
  * As root_continue(), but the two iterations at the depth are timed as one (the estimate of the next one, which is
  * deeper, is from the iterations of the depths).
@@ -869,7 +869,7 @@ static bool root_continue_verify(Search *search)
 }
 
 /**
- * @brief rootsel: no midgame iteration after this one (the selective endgame starts) ?
+ * @brief No midgame iteration after this one (the selective endgame starts) ?
  *
  * @param search Search, after the iteration at its depth.
  * @return true to stop the midgame iterations.
@@ -1042,20 +1042,20 @@ void iterative_deepening(Search *search, int alpha, int beta)
 	}
 
 	const int n_helpers = lazy_helpers(search); // (the time of the move is set: one choice for all the iterations)
-	int last_kind = (old_depth > 0) ? (old_depth >= search->eval.n_empties ? 1 : 0) : -1; // extfix: kind of the value the first window is centred on
+	int last_kind = (old_depth > 0) ? (old_depth >= search->eval.n_empties ? 1 : 0) : -1; // kind of the value the first window is centred on
 
 	// midgame : iterative depth
 	for (search->depth = start; search->depth < end; search->depth += 2) {
-		const int prev_move = search->result->move; // rootsel
+		const int prev_move = search->result->move;
 		search->depth_pv_extension = get_pv_extension(search->depth, search->eval.n_empties);
 		lazy_start(search, search->depth, false, n_helpers);
-		root_mark_kind(search, &last_kind); // extfix
+		root_mark_kind(search, &last_kind);
 		score = aspiration_search(search, SCORE_MIN, SCORE_MAX/*alpha, beta*/, search->depth, score);	// https://github.com/eukaryo/edax-reversi-AVX-v446mod2
 		if (!root_continue(search)) {
 			lazy_stop(search);
 			return;
 		}
-		// rootsel (12/18 3b): the same depth again at more selectivity (deep iteration, best move changed, narrow)
+		// the same depth again at more selectivity (deep iteration, best move changed, narrow)
 		{
 			const char *why;
 			const int sel0 = search->selectivity;
@@ -1064,7 +1064,7 @@ void iterative_deepening(Search *search, int alpha, int beta)
 				if (search->options.verbosity >= 2) info("<rootsel: verify %d@%d%% (%s)>\n", search->depth, selectivity_table[s].percent, why);
 				search->selectivity = s;
 				lazy_start(search, search->depth, true, n_helpers);
-				root_mark_kind(search, &last_kind); // extfix
+				root_mark_kind(search, &last_kind);
 				score = aspiration_search(search, SCORE_MIN, SCORE_MAX, search->depth, score);
 				if (!root_continue_verify(search)) {
 					lazy_stop(search);
@@ -1099,7 +1099,7 @@ void iterative_deepening(Search *search, int alpha, int beta)
 		}
 		if (search->selectivity == search->options.selectivity) search_adjust_time(search, true);
 		lazy_start(search, search->depth, true, lazy_selective_helpers(search, n_helpers));
-		root_mark_kind(search, &last_kind); // extfix
+		root_mark_kind(search, &last_kind);
 		score = aspiration_search(search, alpha, beta, search->depth, score);
 		if (!root_continue(search)) {
 			lazy_stop(search);

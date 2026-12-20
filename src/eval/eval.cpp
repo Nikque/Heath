@@ -16,7 +16,7 @@
 #include "util/options.h"
 #include "core/move.h"
 #include "util/util.h"
-#include "eval/eval_nnue.h"	// 12/18 nnue
+#include "eval/eval_nnue.h"
 
 #include <stdlib.h>
 #include <assert.h>
@@ -1299,23 +1299,23 @@ static void eval_load(const char* file, const bool any_model)
 }
 
 /*
- * 12/18 枝 mpc：MPC の係数のファイル（文字）。1 行 1 項目、# から行末は注。
- *   heath-mpc 1                      先頭の行（版）
- *   eval-fnv <16 桁>                 （任意）重みのファイルの FNV-1a 64。違えば警告して読まない（今の式のまま）
- *   mid-depths d1 d2 ...             中盤の表の列の深さ（増える順）
- *   mid-sigma <空き> v1 v2 ...       中盤：浅い読み → 深さ d の読みの残差の σ（列ごと）
- *   mid-gate  <空き> v1 v2 ...       中盤：静的評価 → 深さ d の読みの残差の σ（門）
- *   mid-bias <空き> a b              中盤：深い値 ≈ a·浅い値 + b
- *   mid-gate-bias <空き> a b         中盤の門：深い値 ≈ a·静的評価 + b（無ければ mid-bias）
- *   end-sigma <空き> v               最後まで読む読み：浅い読み → 最後までの値の σ
- *   end-gate <空き> v                同、静的評価 → 最後までの値の σ（門）
- *   end-bias <空き> a b              同、最後までの値 ≈ a·浅い値 + b（あれば pc-slope の代わり）
- *   end-gate-bias <空き> a b         同、門（無ければ end-bias）
- *   end-static <空き> σ a b          終盤の静的カット（-pc-static-end）：最後までの値 ≈ a·静的評価 + b、幅 σ
- *   mid-up x / mid-low x / end-up x / end-low x   上側・下側の幅の倍率（既定 1）
- *   mid-bias-limit L / end-bias-limit L   偏り（と門の偏り）の傾き a を浅い値 |x| ≤ L だけに掛ける（既定 0 = 頭打ちなし）。
- *                                    深い値 ≈ x + (a−1)·clamp(x, −L, L) + b（pc-slope の頭打ちと同じ形に切片 b を足した物）
- * 空きの間は直線で補い、端より外は端の値。深さの列も同じ。表の無い物は今の式。
+ * MPC coefficient file (text). One entry per line; from # to the end of the line is a comment.
+ *   heath-mpc 1                      first line (version)
+ *   eval-fnv <16 digits>                 (optional) FNV-1a 64 of the weight file. If different, warn and do not load (the current formula is kept)
+ *   mid-depths d1 d2 ...             depths of the midgame table columns (increasing)
+ *   mid-sigma <empties> v1 v2 ...       midgame: sigma of the residual, shallow search -> depth-d search (per column)
+ *   mid-gate  <empties> v1 v2 ...       midgame: sigma of the residual, static evaluation -> depth-d search (gate)
+ *   mid-bias <empties> a b              midgame: deep value ~ a * shallow value + b
+ *   mid-gate-bias <empties> a b         midgame gate: deep value ~ a * static evaluation + b (mid-bias if absent)
+ *   end-sigma <empties> v               search to the end: sigma of the value to the end given a shallow search
+ *   end-gate <empties> v                same, from the static evaluation (gate)
+ *   end-bias <empties> a b              same, value to the end ~ a * shallow value + b (replaces pc-slope if present)
+ *   end-gate-bias <empties> a b         same, gate (end-bias if absent)
+ *   end-static <empties> sigma a b          endgame static cut (-pc-static-end): value to the end ~ a * static evaluation + b, width sigma
+ *   mid-up x / mid-low x / end-up x / end-low x   multipliers of the upper and lower widths (default 1)
+ *   mid-bias-limit L / end-bias-limit L   apply the slope a of the bias (and of the gate bias) only to shallow values |x| <= L (default 0 = no clamp).
+ *                                    deep value ~ x + (a-1)*clamp(x, -L, L) + b (the same form as the pc-slope clamp, plus an intercept b)
+ * Interpolate linearly between empties; beyond the ends use the end values. The same for the depth columns. Without a table the current formula applies.
  */
 ProbcutModel PROBCUT_MODEL;
 
@@ -1334,7 +1334,7 @@ static unsigned long long eval_file_fnv(const char *file)
 }
 
 namespace {
-struct McRows { int n; int e[61]; float v[61][64]; };	// 空きの行（v の列の数は表ごと）
+struct McRows { int n; int e[61]; float v[61][64]; };	// row per number of empties (the number of columns of v depends on the table)
 
 static bool mc_add(McRows *r, const int e, const float *v, const int nv)
 {
@@ -1526,7 +1526,7 @@ void eval_open(const char* file)
 void eval_close(void)
 {
 	eval_tilt_close();
-	nnue_close();	// 12/18 nnue
+	nnue_close();
 	free(OPPONENT_FEATURE);
 	OPPONENT_FEATURE = NULL;
 #ifdef __AVX512F__

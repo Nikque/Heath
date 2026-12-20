@@ -12,8 +12,8 @@
 #include "util/stats.h"
 #include "util/util.h"
 #include "search/search.h"
-#include "eval/eval_endorder.h"	// 12/18 endorder
-#include "eval/eval_nnue.h"	// 12/18 nnue
+#include "eval/eval_endorder.h"
+#include "eval/eval_nnue.h"
 
 #include <string.h>
 #include <ctype.h>
@@ -87,11 +87,11 @@ Options options = {
 	.split_probe = true,
 	.pc_r = 1.0, .pc_slope = 1.3, .pc_slope_limit = 12, .pc_slope_min = 0, .pc_end = {0.0}, .pc_dev_d0 = 2, .pc_dev_k = 0.04, .pc_dev_fmin = 0.75, .pc_dev_root = true,
 	.pc_mob = {{2.219, -0.184, -0.350}}, .pc_gate = true, .pc_tt = false, .pc_r_set = false, .pc_slope_set = false, .pc_tt_set = false, .pc_nn = false, .pc_r_nn = 1.0, .pc_r_x = 1.0,
-	.pc_file = NULL, .pc_ul = {0.0, 0.0, 0.0, 0.0}, .pc_static_z = 0.0, .pc_static_maxsel = 2, // 12/18 枝 mpc
+	.pc_file = NULL, .pc_ul = {0.0, 0.0, 0.0, 0.0}, .pc_static_z = 0.0, .pc_static_maxsel = 2,
 	.lmr = 0,
 	.lazy = LAZY_AUTO, .lazy_min = 16, // (lazy auto: the default of Heath)
-	.endorder_file = NULL, .endorder_empties = {7, 14}, .endorder_w = 16384, .endorder_mid = 0, .endorder_probe_stats = false, // 12/18 endorder
-	.nnue_file = NULL, .nnue_lo_file = NULL, .nnue_tilt_file = NULL, .nnue_lazy = 5, .nnue_end = 2, .nnue_stats = false, .nnue_pre = 2, // 12/18 nnue
+	.endorder_file = NULL, .endorder_empties = {7, 14}, .endorder_w = 16384, .endorder_mid = 0, .endorder_probe_stats = false,
+	.nnue_file = NULL, .nnue_lo_file = NULL, .nnue_tilt_file = NULL, .nnue_lazy = 5, .nnue_end = 2, .nnue_stats = false, .nnue_pre = 2,
 	.book_depth = 0, // book depth: auto (the depth of the loaded book)
 	.book_format = 0, // form of the saved book: auto (the form of the loaded file, or of the file a new book replaces)
 	.book_store_tasks = 0, // games learned at the same time: auto
@@ -337,7 +337,7 @@ static void option_pc_slope(const char *option, const char *value)
 }
 
 /**
- * 12/18 枝 mpc：pc-ul mu,ml[,eu,el]（0.1〜10、0 はファイルの値）。2 つだけなら終盤にも同じ値。
+ * pc-ul mu,ml[,eu,el] (0.1 to 10; 0 means the value in the file). With only two values, the endgame gets the same values.
  */
 static void option_pc_ul(const char *option, const char *value)
 {
@@ -351,7 +351,7 @@ static void option_pc_ul(const char *option, const char *value)
 }
 
 /**
- * 12/18 枝 mpc：pc-static-end z[,maxsel]（z 0〜10、0 でしない。maxsel 0〜4）。
+ * pc-static-end z[,maxsel] (z 0 to 10, 0 disables; maxsel 0 to 4).
  */
 static void option_pc_static(const char *option, const char *value)
 {
@@ -481,7 +481,7 @@ int options_read(const char *option, const char *value)
 		else if (string_is(option, "time-ext-max")) parse_real(value, &options.time_ext_max);
 		else if (string_is(option, "time-ext-h")) parse_real(value, &options.time_ext_h);
 		else if (string_is(option, "time-stop-master")) option_boolean(option, value, &options.time_stop_master);
-		else if (string_is(option, "time-ext-samekind")) option_boolean(option, value, &options.time_ext_samekind); // extfix (12/18)
+		else if (string_is(option, "time-ext-samekind")) option_boolean(option, value, &options.time_ext_samekind);
 		else if (string_is(option, "split-probe")) option_boolean(option, value, &options.split_probe);
 		else if (string_is(option, "pc-r")) { parse_real(value, &options.pc_r); options.pc_r_set = true; }
 		else if (string_is(option, "pc-end")) option_pc_end(option, value, options.pc_end);
@@ -498,7 +498,7 @@ int options_read(const char *option, const char *value)
 		else if (string_is(option, "lmr")) options.lmr = option_int(option, value, options.lmr);
 		else if (string_is(option, "lazy")) options.lazy = option_int_or_auto(option, value, options.lazy, LAZY_AUTO);
 		else if (string_is(option, "lazy-min")) options.lazy_min = option_int(option, value, options.lazy_min);
-		// 12/18 枝 endorder
+
 		else if (string_is(option, "endorder-file")) { option_string(&options.endorder_file, value); endorder_load(options.endorder_file); }
 		else if (string_is(option, "endorder-empties")) {
 			int a = options.endorder_empties[0], b = options.endorder_empties[1];
@@ -508,11 +508,11 @@ int options_read(const char *option, const char *value)
 		else if (string_is(option, "endorder-w")) options.endorder_w = option_int(option, value, options.endorder_w);
 		else if (string_is(option, "endorder-mid")) options.endorder_mid = option_int(option, value, options.endorder_mid);
 		else if (string_is(option, "endorder-probe-stats")) { option_boolean(option, value, &options.endorder_probe_stats); if (options.endorder_probe_stats) endorder_stats_at_exit(); }
-		// 12/18 枝 nnue
+		// residual network
 		else if (string_is(option, "nnue")) option_string(&options.nnue_file, value);
-		else if (string_is(option, "nnue-lo")) option_string(&options.nnue_lo_file, value);	// 12/18 nnlo
-		else if (string_is(option, "nnue-tilt")) option_string(&options.nnue_tilt_file, value);	// 12/18 nnpre
-		else if (string_is(option, "nnue-pre")) { // 12/18 nnpre: auto / on / off
+		else if (string_is(option, "nnue-lo")) option_string(&options.nnue_lo_file, value);
+		else if (string_is(option, "nnue-tilt")) option_string(&options.nnue_tilt_file, value);
+		else if (string_is(option, "nnue-pre")) { // auto / on / off
 			char word[8];
 			parse_word(value, word, sizeof word);
 			if (string_is(word, "auto")) options.nnue_pre = 2;
@@ -520,14 +520,14 @@ int options_read(const char *option, const char *value)
 			nnue_refresh();
 		}
 		else if (string_is(option, "nnue-lazy")) { options.nnue_lazy = option_int(option, value, options.nnue_lazy); if (NNUE_LOADED) options_network_defaults(options.nnue_lazy > 0); }
-		else if (string_is(option, "nnue-end")) { // 12/18 nnend: on / sel / off
+		else if (string_is(option, "nnue-end")) { // on / sel / off
 			char word[8];
 			parse_word(value, word, sizeof word);
 			if (string_is(word, "sel")) options.nnue_end = 1;
 			else { bool b = options.nnue_end != 0; option_boolean(option, value, &b); options.nnue_end = b ? 2 : 0; }
 		}
 		else if (string_is(option, "nnue-stats")) { option_boolean(option, value, &options.nnue_stats); NNUE_STATS_ON = options.nnue_stats; if (NNUE_STATS_ON) nnue_stats_at_exit(); }
-		// rootsel (12/18 3b)
+		// root iteration options
 		else if (string_is(option, "rs-verify")) options.rs_verify = option_int(option, value, options.rs_verify);
 		else if (string_is(option, "rs-verify2")) options.rs_verify2 = option_int(option, value, options.rs_verify2);
 		else if (string_is(option, "rs-change")) options.rs_change = option_int(option, value, options.rs_change);
@@ -810,7 +810,7 @@ void options_bound(void)
 	BOUND(options.lmr, 0, 2, "lmr");
 	BOUND(options.lazy, LAZY_AUTO, MAX_THREADS - 1, "lazy");
 	BOUND(options.lazy_min, 8, 60, "lazy-min");
-	// rootsel (12/18 3b)
+	// root iteration options
 	BOUND(options.rs_verify, 0, 60, "rs-verify");
 	BOUND(options.rs_verify2, 0, 60, "rs-verify2");
 	BOUND(options.rs_change, 0, 60, "rs-change");
@@ -822,7 +822,7 @@ void options_bound(void)
 	options.time_ext_max = MIN(4.0, MAX(1.0, options.time_ext_max));
 	options.time_ext_h = MIN(2.0, MAX(0.0, options.time_ext_h));
 	options.pc_r = MIN(10.0, MAX(0.1, options.pc_r));
-	options.pc_r_nn = MIN(10.0, MAX(0.1, options.pc_r_nn));	// 12/19 nnpc
+	options.pc_r_nn = MIN(10.0, MAX(0.1, options.pc_r_nn));
 	options.pc_r_x = MIN(10.0, MAX(0.1, options.pc_r_x));
 	options.pc_dev_fmin = MIN(1.0, MAX(0.1, options.pc_dev_fmin));
 
@@ -961,9 +961,9 @@ void options_free(void)
 	free(options.book_file);
 	free(options.eval_file);
 	free(options.pc_file);
-	free(options.endorder_file);	// 12/18 endorder
-	free(options.nnue_file);	// 12/18 nnue
-	free(options.nnue_lo_file);	// 12/18 nnlo
-	free(options.nnue_tilt_file);	// 12/18 nnpre
+	free(options.endorder_file);
+	free(options.nnue_file);
+	free(options.nnue_lo_file);
+	free(options.nnue_tilt_file);
 }
 

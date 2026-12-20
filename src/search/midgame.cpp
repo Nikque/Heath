@@ -11,7 +11,7 @@
 
 #include "util/cpp_headers.h"
 #include "search/search.h"
-#include "eval/eval_nnue.h"	// 12/18 nnue
+#include "eval/eval_nnue.h"
 
 #include "core/bit.h"
 #include "util/options.h"
@@ -300,7 +300,7 @@ int search_eval_0(Search *search)
 	if (EVAL_HAS_MOBILITY) score += mobility_eval(60 - search->eval.n_empties, search->board.player, search->board.opponent);
 #endif
 	score = eval_tilt_apply(60 - search->eval.n_empties, score);	// tilt table of the ply, if any (eval.h)
-	if (NNUE_STATS_ON) ++NNUE_STATS.by_ply[60 - search->eval.n_empties][3];	// 12/18 nnue：数えるだけ
+	if (NNUE_STATS_ON) ++NNUE_STATS.by_ply[60 - search->eval.n_empties][3];	// count only
 
 	if (score > 0) score += 64;	else score -= 64;
 	score /= 128;
@@ -341,9 +341,9 @@ int search_eval_0_parts(Search *search, int *raw)
  * @return An evaluated min score.
  */
 /*
- * 12/18 枝 nnue：NN = true は探索の葉（search_eval_2 から）で、線形の値が窓 [alpha − C, beta + C]（C = -nnue-lazy、石）に
- * 入る時だけ残差の網を足す（設計 4 節）。手の並べ（move.cpp）からは NN = false のまま（今と同じ）。
- * score は葉の手番から見た値（1/128 石）で、alpha・alphathres と同じ向き（min を取る段）。
+ * NN = true is for search leaves (from search_eval_2): the residual network is added only when the linear value is inside the window [alpha - C, beta + C]
+ * (C = -nnue-lazy, in discs). Move ordering (move.cpp) keeps NN = false, as in v4.5.5-heath.23.
+ * score is the value from the point of view of the side to move at the leaf (1/128 disc), in the same direction as alpha and alphathres (the stage that takes the min).
  */
 template <bool NN>
 static int search_eval_1_t(Search *search, int alpha, int beta, unsigned long long moves)
@@ -383,11 +383,11 @@ static int search_eval_1_t(Search *search, int alpha, int beta, unsigned long lo
 #if EVAL_MOBILITY
 			if (EVAL_HAS_MOBILITY) score += mobility_eval(60 - search->eval.n_empties + 1, search->board.opponent ^ flipped, search->board.player ^ (flipped | x_to_bit(x)));
 #endif
-			const int raw = score;	// 12/18 nnpre：表の前の生の値（前に足す形の網で使う）
+			const int raw = score;	// raw value before the table (used by a network added before the table)
 			score = eval_tilt_apply(60 - search->eval.n_empties + 1, score);	// tilt table of the ply, if any: monotone, so the minimum and alphathres keep their meaning
-			if (NN) {	// 12/18 nnue：門
+			if (NN) {	// gate
 				const int leaf_empties = search->eval.n_empties - 1;
-				const bool in_ply = NNUE_PLY_ON[60 - leaf_empties];	// 12/18 nnlo：1 つ目か 2 つ目の網の手数
+				const bool in_ply = NNUE_PLY_ON[60 - leaf_empties];	// ply covered by the first or the second network
 				const int lazy = options.nnue_lazy * 128;
 				const bool pass = in_ply && score >= alpha * 128 - lazy && score <= beta * 128 + lazy;
 				if (NNUE_STATS_ON) {
@@ -402,12 +402,12 @@ static int search_eval_1_t(Search *search, int alpha, int beta, unsigned long lo
 						if (pass) ++NNUE_STATS.passed;
 					}
 				}
-				if (pass) {	// 12/18 nnpre：前に足す形は 表(生の値＋残差)、今の形は 表(生の値)＋残差
+				if (pass) {	// added before the table: table(raw value + residual); otherwise: table(raw value) + residual
 					const int r = nnue_residual(&Ev, leaf_empties);
 					if (NNUE_PLY_PRE[60 - leaf_empties]) score = eval_tilt_apply_table(NNUE_PLY_TILT[60 - leaf_empties], raw + r);
 					else score += r;
 				}
-			} else if (NNUE_STATS_ON) ++NNUE_STATS.by_ply[61 - search->eval.n_empties][2];	// 12/18 nnue：網の外の道の葉（数えるだけ）
+			} else if (NNUE_STATS_ON) ++NNUE_STATS.by_ply[61 - search->eval.n_empties][2];	// leaf on a path outside the network (count only)
 
 			if (score < bestscore)
 				bestscore = score;
@@ -557,16 +557,16 @@ static int search_eval_2_t(Search *search, int alpha, int beta, unsigned long lo
 	return bestscore;
 }
 
-/** 手の並べ（move.cpp）から：網なし（今と同じ） */
+/** From move ordering (move.cpp): no network (as in v4.5.5-heath.23) */
 int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 {
 	return search_eval_2_t<false>(search, alpha, beta, moves);
 }
 
-/** 12/18 nnue：探索の深さ 2 の節点から。網が読めて -nnue-lazy > 0 なら葉で門を掛ける */
+/** From a node at search depth 2. If the network is loaded and -nnue-lazy > 0, the gate is applied at the leaf */
 static inline int search_eval_2_search(Search *search, int alpha, int beta, unsigned long long moves)
 {
-	// 12/18 nnend：根の読みで決めた印（-nnue-end sel・off）の木では網を呼ばない
+	// do not call the network in a tree flagged by the root search (-nnue-end sel, off)
 	if (NNUE_LOADED && options.nnue_lazy > 0 && !search->nnue_skip) return search_eval_2_t<true>(search, alpha, beta, moves);
 	return search_eval_2_t<false>(search, alpha, beta, moves);
 }
@@ -612,14 +612,14 @@ int lmr_reduction(const Search *search, const int depth, const int order, const 
 }
 
 /* search-b: factor of the probcut margins (1.0 with the default options: the margins of v4.5.5-heath.19) */
-/* 12/19 nnpc：NNUE が葉に届くか（網があり、-nnue-lazy > 0、この木で切られていない、葉の手数に網がある） */
+/* Whether NNUE reaches the leaf (network loaded, -nnue-lazy > 0, not disabled in this tree, the network covers the ply of the leaf) */
 static inline bool probcut_nn_leaf(const Search *search, const int leaf_ply)
 {
 	return NNUE_LOADED && options.nnue_lazy > 0 && !search->nnue_skip && leaf_ply >= 0 && leaf_ply <= 60 && NNUE_PLY_ON[leaf_ply];
 }
 
-/* 12/19 nnpc：-pc-r-nn（両方の葉が NNUE の手数の中盤の対と、下読みの葉が NNUE の手数の終盤の対）と -pc-r-x（下読みの葉は網の外・深い葉は網の中の中盤の対）。
- * 葉の手数 = 局面の手数 + 読みの深さ。網の手数は 1 つ目と 2 つ目の和（NNUE_PLY_ON） */
+/* -pc-r-nn (midgame pairs whose two leaves are both at NNUE plies, and endgame pairs whose shallow-search leaf is at an NNUE ply) and -pc-r-x (midgame pairs whose shallow-search leaf is outside the network and whose deep leaf is inside).
+ * Ply of a leaf = ply of the position + search depth. The network plies are the union of those of the first and second networks (NNUE_PLY_ON) */
 static double probcut_nn_factor(const Search *search, const int depth, const int probcut_depth)
 {
 	const int empties = search->eval.n_empties, ply = 60 - empties;
@@ -635,7 +635,7 @@ static double probcut_factor(const Search *search, const int depth, const int pr
 {
 	const int empties = search->eval.n_empties;
 	double f = options.pc_r;
-	if (options.pc_r_nn != 1.0 || options.pc_r_x != 1.0) f *= probcut_nn_factor(search, depth, probcut_depth);	// 12/19 nnpc
+	if (options.pc_r_nn != 1.0 || options.pc_r_x != 1.0) f *= probcut_nn_factor(search, depth, probcut_depth);
 	if (depth >= empties && options.pc_end[empties] > 0.0) f *= options.pc_end[empties];
 	if (with_dev && options.pc_dev_k > 0.0) {
 		const int d = search->pv_dev[search->height];
@@ -677,17 +677,17 @@ static void probcut_count_dev(const Search *search, const int depth, const int p
 #endif
 
 /*
- * 12/18 枝 mpc：係数のファイル（PROBCUT_MODEL）・上下の倍率（-pc-ul）・終盤の静的カット（-pc-static-end）を使う時の probcut。
- * どれも使わない時は呼ばれない（土台の search_probcut と節点まで同じ）。表の無い所は土台と同じ式を使うので、
- * 土台の式を写した係数のファイルでも節点は土台と同じになる（確かめの道）。
- * 幅：上側 ft·σ·up、下側 ft·σ·low（ft は土台と同じ t × pc-r・pc-end・pc-dev・pc-mob）。
- * 偏り（表がある時）：深い値 ≈ a·浅い値 + b なので、β 切りは 浅い値 ≥ (β + 幅 − b) / a、α 切りは 浅い値 ≤ (α − 幅 − b) / a。
- * 表が無い終盤は土台の pc-slope のまま。
+ * probcut when the coefficient file (PROBCUT_MODEL), the upper/lower multipliers (-pc-ul) or the endgame static cut (-pc-static-end) is used.
+ * Not called when none of them is used (same nodes as search_probcut of v4.5.5-heath.23). Where there is no table, the same formula as in v4.5.5-heath.23 is used, so
+ * even a coefficient file that copies that formula gives the same nodes as v4.5.5-heath.23 (a way to check).
+ * Width: upper ft*sigma*up, lower ft*sigma*low (ft is the same as in v4.5.5-heath.23: t * pc-r, pc-end, pc-dev, pc-mob).
+ * Bias (when there is a table): deep value ~ a * shallow value + b, so the beta cut is shallow value >= (beta + width - b) / a and the alpha cut is shallow value <= (alpha - width - b) / a.
+ * An endgame without a table keeps pc-slope of v4.5.5-heath.23.
  */
 static inline int probcut_bound_up(const double x) { return (int) MAX(SCORE_MIN + 1.0, MIN(SCORE_MAX + 0.0, ceil(x - 1e-6))); }
 static inline int probcut_bound_low(const double x) { return (int) MIN(SCORE_MAX - 1.0, MAX(SCORE_MIN + 0.0, floor(x + 1e-6))); }
-/* 12/18 枝 biaslimit：深い値 y ≈ x + (a−1)·clamp(x, −L, L) + b の逆（浅い値 x）。増える関数なので、β 側は切り上げ・α 側は切り捨てのまま向きが合う。
- * L = 0（頭打ちなし）は (y − b) / a そのもの（頭打ちの無いファイルでは今と同じ値）。|y − b| ≤ a·L も (y − b) / a。 */
+/* Inverse (shallow value x) of the deep value y ~ x + (a-1)*clamp(x, -L, L) + b. The function is increasing, so rounding up on the beta side and down on the alpha side keeps the directions correct.
+ * L = 0 (no clamp) is just (y - b) / a (the same value as before for files without a clamp). |y - b| <= a*L also gives (y - b) / a. */
 static inline double probcut_bias_inverse(const double y, const double a, const double b, const double L)
 {
 	const double u = y - b;
@@ -699,8 +699,8 @@ static inline double probcut_bias_inverse(const double y, const double a, const 
 }
 
 
-/* 12/19 nnpc：-pc-nn。MPC の門の評価（search_eval_0 と同じ値）に、線形の値が門の閾値 [lo, hi]（石）から nnue-lazy 石以内の時だけ NNUE を足す。
- * 足し方は本読みの葉と同じ（mode 0：表の後に足す、mode 1：表(生の値＋残差)）。丸めと頭打ちも search_eval_0 と同じ */
+/* -pc-nn. Adds NNUE to the evaluation at the MPC gate (the same value as search_eval_0) only when the linear value is within nnue-lazy discs of the gate thresholds [lo, hi] (discs).
+ * It is added as at the leaves of the main search (mode 0: after the table, mode 1: table(raw value + residual)). Rounding and clamping are also the same as in search_eval_0 */
 static int probcut_gate_eval(Search *search, const int lo, const int hi)
 {
 	int raw;
@@ -719,9 +719,9 @@ static int probcut_gate_eval(Search *search, const int lo, const int hi)
 	return score;
 }
 
-/* 12/19 nnpc：-pc-tt。NWS_midgame が引いた置換表の項目だけで下読み NWS_midgame(probe_alpha, probe_depth) の結論が決まるか。
- * 項目の深さ ≥ 下読みの深さ、選択度 ≥ 今の選択度（下読みは同じ選択度で読む）の時、下限 > probe_alpha なら 1（下読みの値 > probe_alpha）、
- * 上限 ≤ probe_alpha なら 0（下読みの値 ≤ probe_alpha）、決まらなければ −1 */
+/* -pc-tt. Whether the transposition table entry fetched by NWS_midgame alone decides the result of the shallow probe NWS_midgame(probe_alpha, probe_depth).
+ * When the entry depth >= the probe depth and its selectivity >= the current selectivity (the probe is searched at the same selectivity): 1 if lower bound > probe_alpha (probe value > probe_alpha),
+ * 0 if upper bound <= probe_alpha (probe value <= probe_alpha), -1 if undecided */
 static inline int probcut_tt_side(const Search *search, const HashData *tt, const int probe_alpha, const int probe_depth)
 {
 	if (!options.pc_tt || tt == nullptr || tt->wl.c.depth < probe_depth || tt->wl.c.selectivity < search->selectivity) return -1;
@@ -753,16 +753,16 @@ static bool search_probcut_model(Search *search, const int alpha, const int dept
 	const int error_up = (int) (ft * sigma * up + RCD), error_low = (int) (ft * sigma * low + RCD);
 	const double a = biased ? M->bias_a[kind][empties] : 1.0, b = biased ? M->bias_b[kind][empties] : 0.0;
 	const double ga = gate_biased ? M->gate_a[kind][empties] : 1.0, gb = gate_biased ? M->gate_b[kind][empties] : 0.0;
-	const double bias_limit = model ? M->bias_limit[kind] : 0.0;	// 12/18 biaslimit：偏りと門の偏りの両方に掛ける（pc-slope の門と同じ）
+	const double bias_limit = model ? M->bias_limit[kind] : 0.0;	// applies to both the bias and the gate bias (the same as the pc-slope gate)
 
-	int eval_score = search_eval_0(search);	// 12/19 nnpc：-pc-nn で門の前に網つきへ（静的カットは線形のまま）
+	int eval_score = search_eval_0(search);	// with -pc-nn, evaluate with the network before the gate (the static cut stays linear)
 	const double gate_sigma = (model && M->has_gate[kind]) ? M->gate[kind][empties][depth]
 		: 0.5 * (eval_sigma(empties, depth, 0) + eval_sigma(empties, depth, probcut_depth));
 	const double margin_up = ft * gate_sigma * up + RCD, margin_low = ft * gate_sigma * low + RCD;
 	if (!(margin_up > INT_MIN + 128.0 && margin_up < INT_MAX - 128.0 && margin_low > INT_MIN + 128.0 && margin_low < INT_MAX - 128.0)) return false;
 	const int eval_error_up = (int) margin_up, eval_error_low = (int) margin_low;
 
-	// 終盤の静的カット（大会用の Egaroucid の END_MPC_USE_STATIC_EVAL_CUT に当たる物、作りは別）
+	// endgame static cut (corresponds to END_MPC_USE_STATIC_EVAL_CUT of Egaroucid; implemented differently)
 	if (kind && options.pc_static_z > 0.0 && saved_selectivity <= options.pc_static_maxsel) {
 		const double sa = (model && M->has_static) ? M->static_a[empties] : ga;
 		const double sb = (model && M->has_static) ? M->static_b[empties] : gb;
@@ -772,7 +772,7 @@ static bool search_probcut_model(Search *search, const int alpha, const int dept
 		if (guess + options.pc_static_z * ss * low <= alpha) { *value = alpha; PROBCUT_STATS(++statistics.n_probcut_low_cutoff); return true; }
 	}
 
-	// 上側
+	// upper side
 	int eval_beta = beta - eval_error_up;
 	int probcut_beta = beta + error_up;
 	if (gate_biased) eval_beta = (int) ceil(probcut_bias_inverse(beta, ga, gb, bias_limit)) - eval_error_up;
@@ -781,7 +781,7 @@ static bool search_probcut_model(Search *search, const int alpha, const int dept
 		if (biased) probcut_beta = probcut_bound_up(probcut_bias_inverse(probcut_beta, a, b, bias_limit));
 		else if (sloped) probcut_beta = (int) ceil(probcut_probe_of(probcut_beta) - 1e-6);
 	}
-	if (options.pc_nn) {	// 12/19 nnpc：下側の閾値も先に出して、門の値を網つきで
+	if (options.pc_nn) {	// compute the lower threshold first too, and evaluate the gate value with the network
 		int ea = alpha + eval_error_low;
 		if (gate_biased) ea = (int) floor(probcut_bias_inverse(alpha, ga, gb, bias_limit)) + eval_error_low;
 		else if (sloped) ea = (int) floor(probcut_probe_of(alpha)) + eval_error_low;
@@ -789,7 +789,7 @@ static bool search_probcut_model(Search *search, const int alpha, const int dept
 	}
 	if ((eval_score >= eval_beta || !options.pc_gate) && probcut_beta < SCORE_MAX) {
 		PROBCUT_STATS(++statistics.n_probcut_high_try);
-		const int known = probcut_tt_side(search, tt, probcut_beta - 1, probcut_depth);	// 12/19 nnpc
+		const int known = probcut_tt_side(search, tt, probcut_beta - 1, probcut_depth);
 		if (known >= 0) score = known ? probcut_beta : probcut_beta - 1;
 		else {
 		search_update_probcut(search, CUT_NODE);
@@ -803,7 +803,7 @@ static bool search_probcut_model(Search *search, const int alpha, const int dept
 		}
 	}
 
-	// 下側
+	// lower side
 	int eval_alpha = alpha + eval_error_low;
 	int probcut_alpha = alpha - error_low;
 	if (gate_biased) eval_alpha = (int) floor(probcut_bias_inverse(alpha, ga, gb, bias_limit)) + eval_error_low;
@@ -814,7 +814,7 @@ static bool search_probcut_model(Search *search, const int alpha, const int dept
 	}
 	if ((eval_score < eval_alpha || !options.pc_gate) && probcut_alpha > SCORE_MIN) {
 		PROBCUT_STATS(++statistics.n_probcut_low_try);
-		const int known = probcut_tt_side(search, tt, probcut_alpha, probcut_depth);	// 12/19 nnpc
+		const int known = probcut_tt_side(search, tt, probcut_alpha, probcut_depth);
 		if (known >= 0) score = known ? probcut_alpha + 1 : probcut_alpha;
 		else {
 		search_update_probcut(search, ALL_NODE);
@@ -870,7 +870,7 @@ static bool search_probcut(Search *search, const int alpha, const int depth, con
 		assert((probcut_depth & 1) == (depth & 1));
 		if (PROBCUT_MODEL.loaded || options.pc_static_z > 0.0 || options.pc_ul[0] + options.pc_ul[1] + options.pc_ul[2] + options.pc_ul[3] > 0.0) return search_probcut_model(search, alpha, depth, probcut_depth, n_moves, parent, value, tt);
 		const bool sloped = options.pc_slope > 1.0 && depth >= search->eval.n_empties && search->eval.n_empties >= options.pc_slope_min;
-		const double ft = probcut_factor(search, depth, probcut_depth, n_moves, true) * t; // (search-b: t with the default options)
+		const double ft = probcut_factor(search, depth, probcut_depth, n_moves, true) * t; // (t with the default options)
 		probcut_error = ft * probcut_sigma(search->eval.n_empties, depth, probcut_depth) + RCD;	// refit
 		PROBCUT_STATS(probcut_count_dev(search, depth, probcut_depth, n_moves, t, probcut_error);)
 
@@ -888,14 +888,14 @@ static bool search_probcut(Search *search, const int alpha, const int depth, con
 			if (probcut_beta < SCORE_MAX) probcut_beta = (int) ceil(probcut_probe_of(probcut_beta) - 1e-6);
 		}
 		probcut_alpha = probcut_beta - 1;
-		if (options.pc_nn) {	// 12/19 nnpc：下側の閾値も先に出して、門の値を網つきで
+		if (options.pc_nn) {	// compute the lower threshold first too, and evaluate the gate value with the network
 			int ea = alpha + eval_error;
 			if (sloped) ea = (int) floor(probcut_probe_of(alpha)) + eval_error;
 			eval_score = probcut_gate_eval(search, MIN(eval_beta, ea), MAX(eval_beta, ea));
 		}
 		if ((eval_score >= eval_beta || !options.pc_gate) && probcut_beta < SCORE_MAX) { 	// check if trying a beta probcut is worth
 			PROBCUT_STATS(++statistics.n_probcut_high_try);
-			const int known = probcut_tt_side(search, tt, probcut_alpha, probcut_depth);	// 12/19 nnpc
+			const int known = probcut_tt_side(search, tt, probcut_alpha, probcut_depth);
 			if (known >= 0) score = known ? probcut_beta : probcut_alpha;
 			else {
 			search_update_probcut(search, CUT_NODE);
@@ -918,7 +918,7 @@ static bool search_probcut(Search *search, const int alpha, const int depth, con
 		}
 		if ((eval_score < eval_alpha || !options.pc_gate) && probcut_alpha > SCORE_MIN) { // check if trying an alpha probcut is worth
 			PROBCUT_STATS(++statistics.n_probcut_low_try);
-			const int known = probcut_tt_side(search, tt, probcut_alpha, probcut_depth);	// 12/19 nnpc
+			const int known = probcut_tt_side(search, tt, probcut_alpha, probcut_depth);
 			if (known >= 0) score = known ? probcut_alpha + 1 : probcut_alpha;
 			else {
 			search_update_probcut(search, ALL_NODE);
