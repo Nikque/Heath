@@ -47,16 +47,6 @@ static const unsigned char NNUE_SLOT_TABLE[64] = {
 	14, 14, 13, 13, 13, 13,  7,  7,  7,  7,  7,  7,  7,  7,  6,  6,
 	 2,  2,  2,  2,  3,  3,  3,  3,  4,  4,  4,  4,  5,  5,  5,  5
 };
-static constexpr unsigned int NNUE_ROW_BASE_64[64] = {
-	13 * 59049u, 13 * 59049u, 13 * 59049u, 13 * 59049u,  0 * 59049u,  0 * 59049u,  0 * 59049u,  0 * 59049u,
-	 1 * 59049u,  1 * 59049u,  1 * 59049u,  1 * 59049u, 12 * 59049u, 12 * 59049u, 12 * 59049u, 12 * 59049u,
-	 8 * 59049u,  8 * 59049u,  8 * 59049u,  8 * 59049u, 10 * 59049u, 10 * 59049u, 10 * 59049u, 10 * 59049u,
-	11 * 59049u, 11 * 59049u, 11 * 59049u, 11 * 59049u,  9 * 59049u,  9 * 59049u, 14 * 59049u, 14 * 59049u,
-	14 * 59049u, 14 * 59049u, 13 * 59049u, 13 * 59049u, 13 * 59049u, 13 * 59049u,  7 * 59049u,  7 * 59049u,
-	 7 * 59049u,  7 * 59049u,  7 * 59049u,  7 * 59049u,  7 * 59049u,  7 * 59049u,  6 * 59049u,  6 * 59049u,
-	 2 * 59049u,  2 * 59049u,  2 * 59049u,  2 * 59049u,  3 * 59049u,  3 * 59049u,  3 * 59049u,  3 * 59049u,
-	 4 * 59049u,  4 * 59049u,  4 * 59049u,  4 * 59049u,  5 * 59049u,  5 * 59049u,  5 * 59049u,  5 * 59049u
-};
 
 typedef struct NnueHead {
 	alignas(64) signed char l1_quad[NNUE_MAX_K / 4][NNUE_H * 4];	/**< [q][4h + e] = l1_w[h][4q + e] (order of vpmaddubsw) */
@@ -489,18 +479,37 @@ static inline int nnue_finish_64(const NnueNet *N, __m512i s0, __m512i s1, const
 static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const int hd)
 {
 	const NnueHead *H = N->head + hd;
-	if (N->W == 64) {	// a row is a cache line: its two halves in two zmm (2x unrolled accumulators)
-		const signed char *ft = N->ft;
+	if (N->W == 64) {	// a row is a cache line: 15 table groups unrolled with shared table base pointers
+		constexpr size_t TS = (size_t) NNUE_TABLE_ROWS * 64;
+		const signed char *t = N->ft;
 		__m512i s0a = _mm512_setzero_si512(), s1a = _mm512_setzero_si512();
 		__m512i s0b = _mm512_setzero_si512(), s1b = _mm512_setzero_si512();
-		for (int i = 0; i < 64; i += 2) {
-			const signed char *ra = ft + ((size_t) NNUE_ROW_BASE_64[i] + u[i]) * 64;
-			const signed char *rb = ft + ((size_t) NNUE_ROW_BASE_64[i + 1] + u[i + 1]) * 64;
-			s0a = _mm512_add_epi16(s0a, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) ra)));
-			s1a = _mm512_add_epi16(s1a, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) (ra + 32))));
-			s0b = _mm512_add_epi16(s0b, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) rb)));
-			s1b = _mm512_add_epi16(s1b, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) (rb + 32))));
-		}
+#define NNUE_ADD2_512(a, b) do { \
+			const signed char *ra = t + ((size_t) u[a] << 6); \
+			const signed char *rb = t + ((size_t) u[b] << 6); \
+			s0a = _mm512_add_epi16(s0a, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) ra))); \
+			s1a = _mm512_add_epi16(s1a, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) (ra + 32)))); \
+			s0b = _mm512_add_epi16(s0b, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) rb))); \
+			s1b = _mm512_add_epi16(s1b, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) (rb + 32)))); \
+		} while (0)
+		NNUE_ADD2_512( 4,  5); NNUE_ADD2_512( 6,  7); t += TS;	// table 0
+		NNUE_ADD2_512( 8,  9); NNUE_ADD2_512(10, 11); t += TS;	// table 1
+		NNUE_ADD2_512(48, 49); NNUE_ADD2_512(50, 51); t += TS;	// table 2
+		NNUE_ADD2_512(52, 53); NNUE_ADD2_512(54, 55); t += TS;	// table 3
+		NNUE_ADD2_512(56, 57); NNUE_ADD2_512(58, 59); t += TS;	// table 4
+		NNUE_ADD2_512(60, 61); NNUE_ADD2_512(62, 63); t += TS;	// table 5
+		NNUE_ADD2_512(46, 47);                        t += TS;	// table 6
+		NNUE_ADD2_512(38, 39); NNUE_ADD2_512(40, 41);
+		NNUE_ADD2_512(42, 43); NNUE_ADD2_512(44, 45); t += TS;	// table 7
+		NNUE_ADD2_512(16, 17); NNUE_ADD2_512(18, 19); t += TS;	// table 8
+		NNUE_ADD2_512(28, 29);                        t += TS;	// table 9
+		NNUE_ADD2_512(20, 21); NNUE_ADD2_512(22, 23); t += TS;	// table 10
+		NNUE_ADD2_512(24, 25); NNUE_ADD2_512(26, 27); t += TS;	// table 11
+		NNUE_ADD2_512(12, 13); NNUE_ADD2_512(14, 15); t += TS;	// table 12
+		NNUE_ADD2_512( 0,  1); NNUE_ADD2_512( 2,  3);
+		NNUE_ADD2_512(34, 35); NNUE_ADD2_512(36, 37); t += TS;	// table 13
+		NNUE_ADD2_512(30, 31); NNUE_ADD2_512(32, 33);			// table 14
+#undef NNUE_ADD2_512
 		return nnue_finish_64(N, _mm512_add_epi16(s0a, s0b), _mm512_add_epi16(s1a, s1b), H);
 	} else if (N->W == 32) {
 		const signed char *ft = N->ft;
@@ -598,15 +607,37 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 	const NnueHead *H = N->head + hd;
 	const signed char *ft = N->ft;
 	const __m256i lo4095 = _mm256_set1_epi16(-4095), hi4095 = _mm256_set1_epi16(4095), zero = _mm256_setzero_si256(), c512 = _mm256_set1_epi16(512);
-	if (N->W == 64) {	// four ymm of 16 values
+	if (N->W == 64) {	// four ymm of 16 values: 15 table groups unrolled with shared table base pointers
+		constexpr size_t TS = (size_t) NNUE_TABLE_ROWS * 64;
+		const signed char *t = ft;
 		__m256i s0 = zero, s1 = zero, s2 = zero, s3 = zero;
-		for (int i = 0; i < 64; ++i) {
-			const signed char *r = ft + ((size_t) NNUE_ROW_BASE_64[i] + u[i]) * 64;
-			s0 = _mm256_add_epi16(s0, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 0))));
-			s1 = _mm256_add_epi16(s1, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 16))));
-			s2 = _mm256_add_epi16(s2, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 32))));
-			s3 = _mm256_add_epi16(s3, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 48))));
-		}
+#define NNUE_ADD1_256(a) do { \
+			const signed char *r = t + ((size_t) u[a] << 6); \
+			s0 = _mm256_add_epi16(s0, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 0)))); \
+			s1 = _mm256_add_epi16(s1, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 16)))); \
+			s2 = _mm256_add_epi16(s2, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 32)))); \
+			s3 = _mm256_add_epi16(s3, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 48)))); \
+		} while (0)
+#define NNUE_ADD2_256(a, b) do { NNUE_ADD1_256(a); NNUE_ADD1_256(b); } while (0)
+		NNUE_ADD2_256( 4,  5); NNUE_ADD2_256( 6,  7); t += TS;	// table 0
+		NNUE_ADD2_256( 8,  9); NNUE_ADD2_256(10, 11); t += TS;	// table 1
+		NNUE_ADD2_256(48, 49); NNUE_ADD2_256(50, 51); t += TS;	// table 2
+		NNUE_ADD2_256(52, 53); NNUE_ADD2_256(54, 55); t += TS;	// table 3
+		NNUE_ADD2_256(56, 57); NNUE_ADD2_256(58, 59); t += TS;	// table 4
+		NNUE_ADD2_256(60, 61); NNUE_ADD2_256(62, 63); t += TS;	// table 5
+		NNUE_ADD2_256(46, 47);                        t += TS;	// table 6
+		NNUE_ADD2_256(38, 39); NNUE_ADD2_256(40, 41);
+		NNUE_ADD2_256(42, 43); NNUE_ADD2_256(44, 45); t += TS;	// table 7
+		NNUE_ADD2_256(16, 17); NNUE_ADD2_256(18, 19); t += TS;	// table 8
+		NNUE_ADD2_256(28, 29);                        t += TS;	// table 9
+		NNUE_ADD2_256(20, 21); NNUE_ADD2_256(22, 23); t += TS;	// table 10
+		NNUE_ADD2_256(24, 25); NNUE_ADD2_256(26, 27); t += TS;	// table 11
+		NNUE_ADD2_256(12, 13); NNUE_ADD2_256(14, 15); t += TS;	// table 12
+		NNUE_ADD2_256( 0,  1); NNUE_ADD2_256( 2,  3);
+		NNUE_ADD2_256(34, 35); NNUE_ADD2_256(36, 37); t += TS;	// table 13
+		NNUE_ADD2_256(30, 31); NNUE_ADD2_256(32, 33);			// table 14
+#undef NNUE_ADD2_256
+#undef NNUE_ADD1_256
 		return nnue_finish_64(N, s0, s1, s2, s3, H);
 	} else if (N->W == 32) {
 		__m256i s0 = zero, s1 = zero;
