@@ -518,7 +518,7 @@ static void eval_tilt_open(const char *file)
 	if (name == NULL) fatal_error("Cannot allocate the name of the tilt tables.\n");
 	memcpy(name, file, len);
 	memcpy(name + len, ".tilt", 6);
-	FILE *f = fopen(name, "rb");
+	FILE *f = file_open(name, "rb");
 	if (f == NULL) { free(name); return; }
 
 	struct { char magic[8]; unsigned long long hash; int n_ply, n, step, lo; } h;
@@ -527,7 +527,7 @@ static void eval_tilt_open(const char *file)
 		fatal_error("%s is not a file of tilt tables of this version.\n", name);
 
 	unsigned long long hash = 14695981039346656037ULL;
-	FILE *e = fopen(file, "rb");
+	FILE *e = file_open(file, "rb");
 	if (e == NULL) fatal_error("Cannot open %s\n", file);
 	unsigned char *buffer = (unsigned char *) malloc(1 << 20);
 	if (buffer == NULL) fatal_error("Cannot allocate a buffer.\n");
@@ -1322,7 +1322,7 @@ ProbcutModel PROBCUT_MODEL;
 static unsigned long long eval_file_fnv(const char *file)
 {
 	unsigned long long hash = 14695981039346656037ULL;
-	FILE *e = fopen(file, "rb");
+	FILE *e = file_open(file, "rb");
 	if (e == NULL) return 0;
 	unsigned char *buffer = (unsigned char *) malloc(1 << 20);
 	if (buffer == NULL) { fclose(e); return 0; }
@@ -1386,7 +1386,7 @@ static void probcut_model_open(const char *eval_file)
 	} else {
 		name = string_duplicate(opt);
 	}
-	FILE *f = fopen(name, "r");
+	FILE *f = file_open(name, "r");
 	if (f == NULL) {
 		if (!(opt == NULL || strcmp(opt, "auto") == 0)) warn("cannot open the MPC file %s: the formulas are used\n", name);
 		free(name);

@@ -79,7 +79,7 @@ static char *NNUE_TILT2_FILE = NULL;
 static unsigned long long nnue_fnv_or_0(const char *file)
 {
 	if (file == NULL) return 0;
-	FILE *f = fopen(file, "rb");
+	FILE *f = file_open(file, "rb");
 	if (f == NULL) return 0;
 	fclose(f);
 	return eval_file_fnv(file);
@@ -151,7 +151,7 @@ static void nnue_tilt2_open(const char *eval_file)
 		if (options.nnue_lazy <= 0) { nnue_tilt2_close(); return; }
 		auto_name = (char *) malloc(strlen(eval_file) + 9);
 		strcpy(auto_name, eval_file); strcat(auto_name, ".tilt.nn");
-		FILE *f = fopen(auto_name, "rb");
+		FILE *f = file_open(auto_name, "rb");
 		if (f == NULL) { free(auto_name); nnue_tilt2_close(); return; }	// none: a network that asks for it gives the warning
 		fclose(f);
 		name = auto_name;
@@ -159,7 +159,7 @@ static void nnue_tilt2_open(const char *eval_file)
 	if (NNUE_TILT2_FILE && strcmp(NNUE_TILT2_FILE, name) == 0) { free(auto_name); return; }
 	nnue_tilt2_close();
 
-	FILE *f = fopen(name, "rb");
+	FILE *f = file_open(name, "rb");
 	if (f == NULL) { warn("nnue: cannot open the second tilt table %s: not used\n", name); free(auto_name); return; }
 	unsigned long long fnv = 14695981039346656037ULL;
 	for (int c; (c = fgetc(f)) != EOF; ) { fnv ^= (unsigned char) c; fnv *= 1099511628211ULL; }
@@ -198,7 +198,7 @@ static bool nnue_read(FILE *f, void *p, const size_t n)
 
 static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 {
-	FILE *f = fopen(name, "rb");
+	FILE *f = file_open(name, "rb");
 	if (f == NULL) { warn("nnue: cannot open %s: the network is not used\n", name); return false; }
 	unsigned char h[NNUE_HEADER];
 	int v[8];
@@ -313,7 +313,7 @@ static void nnue_open_net(NnueNet *N, const char *option, const char *env, const
 		if (options.nnue_lazy <= 0) { nnue_close_net(N); return; }
 		auto_name = (char *) malloc(strlen(eval_file) + strlen(suffix) + 1);
 		strcpy(auto_name, eval_file); strcat(auto_name, suffix);
-		FILE *f = fopen(auto_name, "rb");
+		FILE *f = file_open(auto_name, "rb");
 		if (f == NULL) { free(auto_name); nnue_close_net(N); return; }	// none
 		fclose(f);
 		name = auto_name;

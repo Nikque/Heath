@@ -126,7 +126,7 @@ bool endorder_load(const char *file)
 	endorder_loaded = false;
 	if (file == NULL || *file == '\0') return false;
 	endorder_init_masks();
-	FILE *f = fopen(file, "rb");
+	FILE *f = file_open(file, "rb");
 	if (f == NULL) {
 		warn("endorder: cannot open %s\n", file);
 		return false;
