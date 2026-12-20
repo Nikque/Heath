@@ -117,6 +117,11 @@ typedef struct {
 	bool pc_dev_root;                     /**< probcut: count the moves of the root after the first one as off the PV */
 	double pc_mob[3][3];                  /**< probcut: factor a + b log(own moves) + c log(opponent moves) for up to 34, 46 and 60 empties, off with 0,0,0 */
 	bool pc_gate;                         /**< probcut: the evaluation decides whether a shallow search is tried (false: always tried, to count) */
+	/* 12/18 枝 mpc：既定では土台（5c969e1）と節点まで同じ */
+	char *pc_file;                        /**< probcut：係数のファイル（NULL・auto：重みの隣の <eval>.mpc があれば読む、off：読まない、他：その名） */
+	double pc_ul[4];                      /**< probcut：中盤の上側・下側、終盤の上側・下側の幅の倍率（0：ファイルの値、無ければ 1） */
+	double pc_static_z;                   /**< probcut：終盤（深さ = 空き）の静的評価だけのカットの幅（σ の何倍、0：しない） */
+	int pc_static_maxsel;                 /**< probcut：静的カットを使う最も高い選択度（0 = 73% … 4 = 99%） */
 	int lmr;                              /**< late move reductions: 0 off, 1 outside probcut searches, 2 everywhere */
 	int lazy;                             /**< helper tasks searching the root deeper (filling the hash table): 0 off, LAZY_AUTO auto */
 	int lazy_min;                         /**< lazy helpers: lowest depth of an iteration with helpers */

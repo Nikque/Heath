@@ -1297,10 +1297,212 @@ static void eval_load(const char* file, const bool any_model)
 	// fclose(f);
 }
 
+/*
+ * 12/18 枝 mpc：MPC の係数のファイル（文字）。1 行 1 項目、# から行末は注。
+ *   heath-mpc 1                      先頭の行（版）
+ *   eval-fnv <16 桁>                 （任意）重みのファイルの FNV-1a 64。違えば警告して読まない（今の式のまま）
+ *   mid-depths d1 d2 ...             中盤の表の列の深さ（増える順）
+ *   mid-sigma <空き> v1 v2 ...       中盤：浅い読み → 深さ d の読みの残差の σ（列ごと）
+ *   mid-gate  <空き> v1 v2 ...       中盤：静的評価 → 深さ d の読みの残差の σ（門）
+ *   mid-bias <空き> a b              中盤：深い値 ≈ a·浅い値 + b
+ *   mid-gate-bias <空き> a b         中盤の門：深い値 ≈ a·静的評価 + b（無ければ mid-bias）
+ *   end-sigma <空き> v               最後まで読む読み：浅い読み → 最後までの値の σ
+ *   end-gate <空き> v                同、静的評価 → 最後までの値の σ（門）
+ *   end-bias <空き> a b              同、最後までの値 ≈ a·浅い値 + b（あれば pc-slope の代わり）
+ *   end-gate-bias <空き> a b         同、門（無ければ end-bias）
+ *   end-static <空き> σ a b          終盤の静的カット（-pc-static-end）：最後までの値 ≈ a·静的評価 + b、幅 σ
+ *   mid-up x / mid-low x / end-up x / end-low x   上側・下側の幅の倍率（既定 1）
+ * 空きの間は直線で補い、端より外は端の値。深さの列も同じ。表の無い物は今の式。
+ */
+ProbcutModel PROBCUT_MODEL;
+
+static unsigned long long eval_file_fnv(const char *file)
+{
+	unsigned long long hash = 14695981039346656037ULL;
+	FILE *e = fopen(file, "rb");
+	if (e == NULL) return 0;
+	unsigned char *buffer = (unsigned char *) malloc(1 << 20);
+	if (buffer == NULL) { fclose(e); return 0; }
+	for (size_t n; (n = fread(buffer, 1, 1 << 20, e)) > 0; )
+		for (size_t i = 0; i < n; ++i) { hash ^= buffer[i]; hash *= 1099511628211ULL; }
+	free(buffer);
+	fclose(e);
+	return hash;
+}
+
+namespace {
+struct McRows { int n; int e[61]; float v[61][64]; };	// 空きの行（v の列の数は表ごと）
+
+static bool mc_add(McRows *r, const int e, const float *v, const int nv)
+{
+	if (e < 0 || e > 60 || r->n >= 61) return false;
+	for (int i = 0; i < r->n; ++i) if (r->e[i] == e) return false;
+	int k = r->n++;
+	while (k > 0 && r->e[k - 1] > e) { r->e[k] = r->e[k - 1]; memcpy(r->v[k], r->v[k - 1], sizeof r->v[k]); --k; }
+	r->e[k] = e;
+	for (int i = 0; i < nv; ++i) r->v[k][i] = v[i];
+	return true;
+}
+
+static float mc_lerp(const McRows *r, const int e, const int col)
+{
+	if (e <= r->e[0]) return r->v[0][col];
+	if (e >= r->e[r->n - 1]) return r->v[r->n - 1][col];
+	int k = 1;
+	while (r->e[k] < e) ++k;
+	const float w = (float) (e - r->e[k - 1]) / (float) (r->e[k] - r->e[k - 1]);
+	return r->v[k - 1][col] * (1.0f - w) + r->v[k][col] * w;
+}
+
+static float mc_lerp_depth(const float *v, const int *depths, const int n, const int d)
+{
+	if (d <= depths[0]) return v[0];
+	if (d >= depths[n - 1]) return v[n - 1];
+	int k = 1;
+	while (depths[k] < d) ++k;
+	const float w = (float) (d - depths[k - 1]) / (float) (depths[k] - depths[k - 1]);
+	return v[k - 1] * (1.0f - w) + v[k] * w;
+}
+}
+
+static void probcut_model_open(const char *eval_file)
+{
+	ProbcutModel *M = &PROBCUT_MODEL;
+	memset(M, 0, sizeof *M);
+	M->up[0] = M->up[1] = M->low[0] = M->low[1] = 1.0;
+	const char *opt = options.pc_file;
+	if (opt && strcmp(opt, "off") == 0) return;
+	char *name = NULL;
+	if (opt == NULL || strcmp(opt, "auto") == 0) {
+		if (eval_file == NULL) return;
+		const size_t len = strlen(eval_file);
+		name = (char *) malloc(len + 5);
+		if (name == NULL) return;
+		memcpy(name, eval_file, len);
+		memcpy(name + len, ".mpc", 5);
+	} else {
+		name = string_duplicate(opt);
+	}
+	FILE *f = fopen(name, "r");
+	if (f == NULL) {
+		if (!(opt == NULL || strcmp(opt, "auto") == 0)) warn("cannot open the MPC file %s: the formulas are used\n", name);
+		free(name);
+		return;
+	}
+
+	static McRows rows[11];	// 0 mid-sigma 1 mid-gate 2 mid-bias 3 mid-gate-bias 4 end-sigma 5 end-gate 6 end-bias 7 end-gate-bias 8 end-static
+	memset(rows, 0, sizeof rows);
+	int depths[64], n_depth = 0;
+	char line[2048];
+	int line_no = 0;
+	bool ok = true, header = false;
+	unsigned long long want_fnv = 0;
+	while (ok && fgets(line, sizeof line, f)) {
+		++line_no;
+		char *hash_mark = strchr(line, '#');
+		if (hash_mark) *hash_mark = '\0';
+		char key[32];
+		int used = 0;
+		if (sscanf(line, "%31s%n", key, &used) != 1) continue;
+		const char *p = line + used;
+		float v[64];
+		int nv = 0, e = -1, u = 0;
+		if (!header) {
+			int version = 0;
+			if (strcmp(key, "heath-mpc") != 0 || sscanf(p, "%d", &version) != 1 || version != 1) ok = false;
+			header = true;
+			continue;
+		}
+		if (strcmp(key, "eval-fnv") == 0) {
+			if (sscanf(p, "%llx", &want_fnv) != 1) ok = false;
+			continue;
+		}
+		if (strcmp(key, "mid-up") == 0 || strcmp(key, "mid-low") == 0 || strcmp(key, "end-up") == 0 || strcmp(key, "end-low") == 0) {
+			double x;
+			if (sscanf(p, "%lf", &x) != 1 || !(x >= 0.1 && x <= 10.0)) { ok = false; continue; }
+			const int kind = key[0] == 'e';
+			if (strstr(key, "-up")) M->up[kind] = x; else M->low[kind] = x;
+			continue;
+		}
+		if (strcmp(key, "mid-depths") == 0) {
+			while (n_depth < 64 && sscanf(p, "%d%n", depths + n_depth, &u) == 1) {
+				if (depths[n_depth] < 0 || depths[n_depth] > 60 || (n_depth && depths[n_depth] <= depths[n_depth - 1])) ok = false;
+				++n_depth; p += u;
+			}
+			if (n_depth == 0) ok = false;
+			continue;
+		}
+		static const char *const names[9] = { "mid-sigma", "mid-gate", "mid-bias", "mid-gate-bias", "end-sigma", "end-gate", "end-bias", "end-gate-bias", "end-static" };
+		static const int width[9] = { -1, -1, 2, 2, 1, 1, 2, 2, 3 };
+		int t = -1;
+		for (int i = 0; i < 9; ++i) if (strcmp(key, names[i]) == 0) t = i;
+		if (t < 0) { ok = false; continue; }
+		if (sscanf(p, "%d%n", &e, &u) != 1) { ok = false; continue; }
+		p += u;
+		while (nv < 64 && sscanf(p, "%f%n", v + nv, &u) == 1) { ++nv; p += u; }
+		const int want = width[t] < 0 ? n_depth : width[t];
+		if (want <= 0 || nv != want || !mc_add(&rows[t], e, v, nv)) { ok = false; continue; }
+		for (int i = 0; i < nv; ++i) {
+			const bool sigma_col = (t == 0 || t == 1 || t == 4 || t == 5 || (t == 8 && i == 0));
+			const bool slope_col = (t == 8) ? (i == 1) : (!sigma_col && i == 0);
+			if (sigma_col && !(v[i] > 0.05f && v[i] < 64.0f)) ok = false;
+			if (slope_col && !(v[i] > 0.25f && v[i] < 4.0f)) ok = false;
+			if (!sigma_col && !slope_col && !(v[i] > -32.0f && v[i] < 32.0f)) ok = false;
+		}
+	}
+	fclose(f);
+	if (!header) ok = false;
+	if (ok && want_fnv && eval_file && eval_file_fnv(eval_file) != want_fnv) {
+		warn("%s was not made for %s (the hash of the evaluation file differs): the MPC formulas are used\n", name, eval_file);
+		free(name);
+		return;
+	}
+	if (!ok) {
+		warn("bad MPC file %s (line %d): the formulas are used\n", name, line_no);
+		free(name);
+		return;
+	}
+
+	for (int kind = 0; kind < 2; ++kind) {
+		const McRows *S = &rows[kind ? 4 : 0], *G = &rows[kind ? 5 : 1], *B = &rows[kind ? 6 : 2], *GB = &rows[kind ? 7 : 3];
+		M->has_sigma[kind] = S->n > 0;
+		M->has_gate[kind] = G->n > 0;
+		M->has_bias[kind] = B->n > 0;
+		M->has_gate_bias[kind] = GB->n > 0 || B->n > 0;
+		for (int e = 0; e <= 60; ++e) {
+			for (int d = 0; d <= 60; ++d) {
+				if (kind == 0) {
+					float sv[64], gv[64];
+					if (S->n) { for (int c = 0; c < n_depth; ++c) sv[c] = mc_lerp(S, e, c); M->sigma[0][e][d] = mc_lerp_depth(sv, depths, n_depth, d); }
+					if (G->n) { for (int c = 0; c < n_depth; ++c) gv[c] = mc_lerp(G, e, c); M->gate[0][e][d] = mc_lerp_depth(gv, depths, n_depth, d); }
+				} else {
+					if (S->n) M->sigma[1][e][d] = mc_lerp(S, e, 0);
+					if (G->n) M->gate[1][e][d] = mc_lerp(G, e, 0);
+				}
+			}
+			if (B->n) { M->bias_a[kind][e] = mc_lerp(B, e, 0); M->bias_b[kind][e] = mc_lerp(B, e, 1); }
+			const McRows *gb = GB->n ? GB : B;
+			if (gb->n) { M->gate_a[kind][e] = mc_lerp(gb, e, 0); M->gate_b[kind][e] = mc_lerp(gb, e, 1); }
+		}
+	}
+	if (rows[8].n) {
+		M->has_static = true;
+		for (int e = 0; e <= 60; ++e) {
+			M->static_sigma[e] = mc_lerp(&rows[8], e, 0);
+			M->static_a[e] = mc_lerp(&rows[8], e, 1);
+			M->static_b[e] = mc_lerp(&rows[8], e, 2);
+		}
+	}
+	M->loaded = true;
+	info("<MPC coefficients loaded from %s>\n", name);
+	free(name);
+}
+
 void eval_open(const char* file)
 {
 	eval_load(file, false);
 	eval_tilt_open(file);
+	probcut_model_open(file);
 #ifdef __AVX512F__
 	free(EVAL_WEIGHT);	// the search reads EVAL_FLAT only (eval_load() keeps the interleaved table)
 	EVAL_WEIGHT = NULL;

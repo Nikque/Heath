@@ -85,6 +85,7 @@ Options options = {
 	.split_probe = true,
 	.pc_r = 1.0, .pc_slope = 1.3, .pc_slope_limit = 12, .pc_slope_min = 0, .pc_end = {0.0}, .pc_dev_d0 = 2, .pc_dev_k = 0.04, .pc_dev_fmin = 0.75, .pc_dev_root = true,
 	.pc_mob = {{2.219, -0.184, -0.350}}, .pc_gate = true,
+	.pc_file = NULL, .pc_ul = {0.0, 0.0, 0.0, 0.0}, .pc_static_z = 0.0, .pc_static_maxsel = 2, // 12/18 枝 mpc
 	.lmr = 0,
 	.lazy = LAZY_AUTO, .lazy_min = 16, // (lazy auto: the default of Heath)
 	.book_depth = 0, // book depth: auto (the depth of the loaded book)
@@ -141,6 +142,9 @@ void options_usage(void)
 		"  -pc-slope <a[,limit[,min]]>   probcut: slope of the searches to the end against their probes (1.3,12).\n"
 		"  -pc-dev-root <on/off>         probcut: the later moves of the root are off the principal variation (on).\n"
 		"  -pc-gate <on/off>             probcut: shallow searches chosen by the evaluation (on).\n"
+		"  -pc-file <auto|off|file>      probcut: coefficients (auto: <eval file>.mpc if it exists).\n"
+		"  -pc-ul <mu,ml[,eu,el]>        probcut: factors of the upper/lower margins, midgame and end (file or 1).\n"
+		"  -pc-static-end <z[,maxsel]>   probcut: cut a search to the end by the evaluation alone (0: off; maxsel 2).\n"
 		"  -lmr <0|1|2>                  late move reductions (0: off).\n"
 		"  -lazy <n|auto>                helper threads at the root (0: off); auto (default): 1 in the\n"
 		"                                midgame with 4 threads or more.\n"
@@ -313,6 +317,33 @@ static void option_pc_slope(const char *option, const char *value)
 }
 
 /**
+ * 12/18 枝 mpc：pc-ul mu,ml[,eu,el]（0.1〜10、0 はファイルの値）。2 つだけなら終盤にも同じ値。
+ */
+static void option_pc_ul(const char *option, const char *value)
+{
+	double x[4] = {0.0, 0.0, 0.0, 0.0};
+	int n = value ? sscanf(value, "%lf,%lf,%lf,%lf", x, x + 1, x + 2, x + 3) : 0;
+	bool ok = (n == 2 || n == 4);
+	for (int i = 0; i < n; ++i) if (!(x[i] == 0.0 || (x[i] >= 0.1 && x[i] <= 10.0))) ok = false;
+	if (!ok) { warn("option %s needs mu,ml[,eu,el] (0.1 to 10, 0: the file); ignored\n", option); return; }
+	if (n == 2) { x[2] = x[0]; x[3] = x[1]; }
+	for (int i = 0; i < 4; ++i) options.pc_ul[i] = x[i];
+}
+
+/**
+ * 12/18 枝 mpc：pc-static-end z[,maxsel]（z 0〜10、0 でしない。maxsel 0〜4）。
+ */
+static void option_pc_static(const char *option, const char *value)
+{
+	double z = 0.0;
+	int sel = 2;
+	int n = value ? sscanf(value, "%lf,%d", &z, &sel) : 0;
+	if (n < 1 || !(z >= 0.0 && z <= 10.0) || sel < 0 || sel > 4) { warn("option %s needs z[,maxsel] (z 0 to 10, maxsel 0 to 4); ignored\n", option); return; }
+	options.pc_static_z = z;
+	options.pc_static_maxsel = sel;
+}
+
+/**
  * @brief Read the factors of pc-end: one factor for all the empties, or empties:factor,... (increasing empties;
  * straight lines between them, the first and the last factor beyond them).
  */
@@ -435,6 +466,9 @@ int options_read(const char *option, const char *value)
 		else if (string_is(option, "pc-end")) option_pc_end(option, value, options.pc_end);
 		else if (string_is(option, "pc-slope")) option_pc_slope(option, value);
 		else if (string_is(option, "pc-gate")) option_boolean(option, value, &options.pc_gate);
+		else if (string_is(option, "pc-file")) option_string(&options.pc_file, value);
+		else if (string_is(option, "pc-ul")) option_pc_ul(option, value);
+		else if (string_is(option, "pc-static-end")) option_pc_static(option, value);
 		else if (string_is(option, "pc-dev-root")) option_boolean(option, value, &options.pc_dev_root);
 		else if (string_is(option, "lmr")) options.lmr = option_int(option, value, options.lmr);
 		else if (string_is(option, "lazy")) options.lazy = option_int_or_auto(option, value, options.lazy, LAZY_AUTO);
@@ -837,5 +871,6 @@ void options_free(void)
 	free(options.name);
 	free(options.book_file);
 	free(options.eval_file);
+	free(options.pc_file);
 }
 

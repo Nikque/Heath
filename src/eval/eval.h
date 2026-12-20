@@ -124,6 +124,25 @@ static inline int eval_tilt_apply(const int ply, const int sum)
 	return (T[i] * (16 - r) + T[i + 1] * r + 2048) >> 12;
 }
 
+/**
+ * 12/18 枝 mpc：MPC の係数を、重みの隣の文字のファイル "<eval file>.mpc"（または -pc-file の名）から読む。
+ * ファイルが無い・-pc-file off の時は loaded == false で、今の式（probcut_sigma・eval_sigma、偏りなし）のまま。
+ * 添字 kind：0 = 中盤の読み（深さ < 空き）、1 = 最後まで読む選択的な読み（深さ = 空き）。
+ * σ は深い値の単位（石）。幅は今と同じく probcut_refit_t[選択度] × pc-r などの倍率 × σ。
+ * 偏り：深い値 ≈ a × 浅い値 + b。形は tools の mpcfit.py が書く（ファイルの頭の説明を参照）。
+ */
+typedef struct ProbcutModel {
+	bool loaded;
+	bool has_sigma[2], has_gate[2], has_bias[2], has_gate_bias[2], has_static;
+	float sigma[2][61][61];	/**< [kind][空き][深さ]：浅い読み → 深い読みの残差の σ */
+	float gate[2][61][61];	/**< [kind][空き][深さ]：静的評価 → 深い読みの残差の σ（門の幅） */
+	float bias_a[2][61], bias_b[2][61];	/**< [kind][空き]：深い値 ≈ a × 浅い値 + b */
+	float gate_a[2][61], gate_b[2][61];	/**< [kind][空き]：深い値 ≈ a × 静的評価 + b（門） */
+	float static_sigma[61], static_a[61], static_b[61];	/**< 終盤の静的カット：最後まで読んだ値 ≈ a × 静的評価 + b、幅 σ */
+	double up[2], low[2];	/**< [kind]：上側（β 切り）・下側（α 切り）の幅の倍率 */
+} ProbcutModel;
+extern ProbcutModel PROBCUT_MODEL;
+
 /* function declaration */
 void eval_open(const char*);
 void eval_close(void);
