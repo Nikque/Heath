@@ -31,6 +31,7 @@
 #include "search/endgame.cpp"
 #include "search/midgame.cpp"
 #include "search/root.cpp"
+#include "search/score_decimals.cpp"
 
 /* miscellaneous tests */
 #include "app/perft.cpp"

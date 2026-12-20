@@ -52,6 +52,7 @@ typedef struct Result {
 	int n_moves;                 /**< total moves to search */
 	int n_moves_left;            /**< left moves to search */
 	SpinLock spin;
+	Board board;                 /**< searched position */
 } Result;
 
 /** levels */

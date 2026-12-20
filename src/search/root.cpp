@@ -183,6 +183,7 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 		if (result->score > alpha) bound->lower = result->score; else bound->lower = search->stability_bound.lower;
 	}
 
+	result->board = search->board;
 	expected_depth = result->depth = depth;
 	expected_selectivity = result->selectivity = search->selectivity;
 	expected_bound = *bound;
@@ -921,6 +922,7 @@ void iterative_deepening(Search *search, int alpha, int beta)
 	result->time = 0;
 	result->n_nodes = 0;
 	line_init(&result->pv, search->player);
+	result->board = search->board;
 
 	// special case: game over...
 	if (movelist_is_empty(movelist) && !can_move(search->board.opponent, search->board.player)) {

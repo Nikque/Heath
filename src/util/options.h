@@ -94,6 +94,7 @@ typedef struct {
 	int book_deviate_save_rounds;          /**< productive deviate rounds between saves; 0 means completion only */
 	bool book_merge_auto_save;            /**< save the book to "<book-file>.mrg" after each successful book merge */
 	bool hash_table_auto;                 /**< choose hash_table_size from the thread count and the memory size */
+	bool score_decimals;                  /**< the lines of a search show the score of a midgame search with two decimals (score_decimals()) */
 	bool book_leaf_parity;                /**< walks and comparisons of the book read the midgame leaves with 1 disc for the parity of their depth (see position_leaf_value) */
 	int book_expand_tasks;                /**< book positions expanded at the same time (each search uses n_task / book_expand_tasks threads); 0 = auto */
 	bool speed_set;                       /**< speed given by the user; otherwise the time management uses the measured search speed */

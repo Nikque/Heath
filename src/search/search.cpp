@@ -1390,6 +1390,8 @@ void search_set_observer(Search *search, void (*observer)(Result*))
 	search->observer = observer;
 }
 
+static bool score_decimals(const Result *result, int *value);	// search/score_decimals.cpp
+
 /**
  * @brief Print the current search result.
  *
@@ -1414,14 +1416,17 @@ void result_print(Result *result, FILE *f)
 
 	if (result->selectivity < 5) fprintf(f, "%2d@%2d%% ", result->depth, selectivity_table[result->selectivity].percent);
 	else fprintf(f, "   %2d  ", result->depth);
-	fprintf(f, "%c%+03d ", bound, result->score);
+	int value;
+	if (!options.score_decimals) fprintf(f, "%c%+03d ", bound, result->score);
+	else if (score_decimals(result, &value)) fprintf(f, "%c%+06.2f ", bound, value / 128.0);
+	else fprintf(f, "%c%+03d    ", bound, result->score);	// (no decimals to give: the same width)
 	time_print(result->time, true, f);
 	if (result->n_nodes) {
 		fprintf(f, " %13lld ", result->n_nodes);
 		if (result->time > 0) fprintf(f, "%10.0f ", 1000.0 * result->n_nodes / result->time);
 		else fprintf(f, "           ");
 	} else fputs("                          ", f);
-	line_print(&result->pv, options.width - PRINTED_WIDTH, " ", f);
+	line_print(&result->pv, options.width - PRINTED_WIDTH - (options.score_decimals ? 3 : 0), " ", f);
 	fflush(f);
 
 	spin_unlock(result);

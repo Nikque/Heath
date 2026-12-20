@@ -75,6 +75,7 @@ Options options = {
 	.book_deviate_save_rounds = 1, // save after every productive deviate round by default
 	.book_merge_auto_save = true, // save the merged book after book merge
 	.hash_table_auto = false, // hash table size set by hash-table-size (auto: from the thread count and the memory size)
+	.score_decimals = false, // whole discs
 	.book_leaf_parity = true, // midgame leaves read with 1 disc for the parity of their depth
 	.book_expand_tasks = 1, // book positions expanded at the same time
 	.speed_set = false, // speed given by the user (else measured)
@@ -184,6 +185,7 @@ void options_usage(void)
 		"  -book-save-interval <minutes> minutes between timed book saves (0 disables them).\n"
 		"  -book-deviate-save-rounds <n> save deviate progress every n rounds; 0 means completion only.\n"
 		"  -book-merge-auto-save <on/off> save the book to <book-file>.mrg after book merge.\n"
+		"  -score-decimals <on/off>      the lines of a search (hint, solve) show the score of a midgame search with two decimals (default off).\n"
 		"  -book-leaf-parity <on/off>    the book compares the scores of midgame leaves with 1 disc added after a search of even depth, removed after an odd one (default on).\n"
 		"  -book-expand-tasks <n|auto>   expand n book positions at the same time (n-tasks / n threads each).\n"
 		"  -book-store-tasks <n|auto>    learn n games at the same time (n-tasks / n threads each); auto (default): n-tasks; 1: as before.\n"
@@ -573,6 +575,7 @@ int options_read(const char *option, const char *value)
 		else if (string_is(option, "book-format")) options.book_format = option_int_or_auto(option, value, options.book_format, 0);	// 0 = auto
 		else if (string_is(option, "book-expand-tasks")) options.book_expand_tasks = option_int_or_auto(option, value, options.book_expand_tasks, 0);	// 0 = auto
 		else if (string_is(option, "book-store-tasks")) options.book_store_tasks = option_int_or_auto(option, value, options.book_store_tasks, 0);	// 0 = auto
+		else if (string_is(option, "score-decimals")) option_boolean(option, value, &options.score_decimals);
 		else if (string_is(option, "book-leaf-parity")) option_boolean(option, value, &options.book_leaf_parity);
 		else if (string_is(option, "book-merge-auto-save")) option_boolean(option, value, &options.book_merge_auto_save);
 		else if (string_is(option, "book-store-auto-save")) option_boolean(option, value, &options.book_store_auto_save);
@@ -905,6 +908,7 @@ void options_dump(FILE *f)
 	fprintf(f, "\tbook randomness: %d\n", options.book_randomness);
 	fprintf(f, "\tbook timed-save interval: %d minutes\n", options.book_save_interval);
 	fprintf(f, "\tbook deviate-save interval: %d productive rounds (0 = completion only)\n", options.book_deviate_save_rounds);
+	fprintf(f, "\tscore decimals: %s\n", boolean_string[options.score_decimals]);
 	fprintf(f, "\tbook leaf parity: %s\n", boolean_string[options.book_leaf_parity]);
 	fprintf(f, "\tbook merge auto-save: %s\n", boolean_string[options.book_merge_auto_save]);
 	fprintf(f, "\tbook store auto-save: %s\n", boolean_string[options.book_store_auto_save]);
