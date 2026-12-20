@@ -13,7 +13,7 @@ Heath (formerly newedax) is the Othello engine [Edax 4.5.5 nikque](https://githu
 
 1. Download a ZIP from the [latest release](https://github.com/Nikque/Heath/releases/latest) and unpack it. `edax-…-64.zip` is the build of 64 slots. It contains executables for Windows (x64, x86) and Android, the libedax DLLs, the training tools, `eval.dat`, and the four files that Edax reads next to it (`eval.dat.tilt`, `eval.dat.nn`, `eval.dat.nnlo`, `eval.dat.mpc`).
 
-   v4.5.5-heath.24 has no 48-slot ZIP. The last one is `edax-4.5.5-heath.23-48.zip` of [v4.5.5-heath.23](https://github.com/Nikque/Heath/releases/tag/v4.5.5-heath.23): faster per node, but weaker with the same time per game.
+   There is no 48-slot ZIP since v4.5.5-heath.24. The last one is `edax-4.5.5-heath.23-48.zip` of [v4.5.5-heath.23](https://github.com/Nikque/Heath/releases/tag/v4.5.5-heath.23): faster per node, but weaker with the same time per game.
 2. Open the `bin` folder and start the executable from **inside that folder**. On Windows, start with `wEdax-x86-64.exe`; use `-v3` or `-v4` if your CPU supports it. `-v3` needs a CPU of the x86-64-v3 level (AVX2, BMI1, BMI2, FMA, LZCNT, MOVBE: Intel Haswell or AMD Zen and later), `-v4` one of the x86-64-v4 level (AVX-512 F, BW, CD, DQ and VL as well: Intel Skylake-SP or Ice Lake, AMD Zen 4 and later).
 
 The `bin/` folder of the repository holds only the data: `book.dat`, `config.ini` and the `eval.dat` of eval2. That `eval.dat` is not for the builds since v4.5.5-newedax.13: they read it with a warning, but their evaluation is then wrong. The `eval.dat` of each slot count is in its release ZIP: use the one of the ZIP of your build. When you move the `eval.dat` of v4.5.5-heath.24 or later, move its four files with it.
@@ -82,7 +82,7 @@ Heath（旧名 newedax）は、オセロのエンジン [Edax 4.5.5 nikque](http
 
 1. [最新の Release](https://github.com/Nikque/Heath/releases/latest) の ZIP をダウンロードして展開します。`edax-…-64.zip` が 64 枠の版です。Windows（x64・x86）と Android の実行ファイル、libedax の DLL、学習ツール、`eval.dat`、その隣で読む 4 つのファイル（`eval.dat.tilt`・`eval.dat.nn`・`eval.dat.nnlo`・`eval.dat.mpc`）が入っています。
 
-   v4.5.5-heath.24 には、48 枠の ZIP はありません。48 枠の最後の版は、[v4.5.5-heath.23](https://github.com/Nikque/Heath/releases/tag/v4.5.5-heath.23) の `edax-4.5.5-heath.23-48.zip` です。1 節点あたりは速いですが、同じ持ち時間では弱くなります。
+   v4.5.5-heath.24 から、48 枠の ZIP はありません。48 枠の最後の版は、[v4.5.5-heath.23](https://github.com/Nikque/Heath/releases/tag/v4.5.5-heath.23) の `edax-4.5.5-heath.23-48.zip` です。1 節点あたりは速いですが、同じ持ち時間では弱くなります。
 2. `bin` フォルダーを開き、**そのフォルダーの中から**実行ファイルを起動します。Windows なら、まず `wEdax-x86-64.exe` を使ってください。CPU が対応していれば `-v3`・`-v4` が速くなります。`-v3` は x86-64-v3 の水準の CPU（AVX2・BMI1・BMI2・FMA・LZCNT・MOVBE。Intel は Haswell、AMD は Zen 以降）、`-v4` は x86-64-v4 の水準の CPU（さらに AVX-512 の F・BW・CD・DQ・VL。Intel は Skylake-SP・Ice Lake、AMD は Zen 4 以降）が要ります。
 
 リポジトリの `bin/` にはデータ（`book.dat`、`config.ini`、eval2 の `eval.dat`）だけがあります。eval2 の `eval.dat` は v4.5.5-newedax.13 からの版には使えません（警告を出して読みますが、評価が正しくなりません）。それぞれの枠の `eval.dat` は、その枠の Release の ZIP に入っています。使うビルドの ZIP のものを使ってください。v4.5.5-heath.24 からの `eval.dat` を移すときは、4 つのファイルも一緒に移してください。コマンドと設定のほとんどは C 版と同じです（[マニュアル](manual/ja/README.md)）。違う設定は [C 版との違い](#c-版との違い) にあります。

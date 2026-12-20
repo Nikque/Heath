@@ -4,6 +4,97 @@ Tests and measurements done for each version, moved without changes from the for
 
 For what changed, see the [release notes](../../RELEASE-NOTES.md). "Above" and "below" in the text refer to positions in the former document.
 
+## v4.5.5-heath.25
+
+Speed of the released v4.5.5-heath.24 and of the PGO builds of this version (one thread; time to search to the same depth, heath.24 = 1):
+
+| Executable | 32 midgame positions, level 18 | Exact solves (fforum-20-39) |
+|---|---|---|
+| `wEdax-x86-64-v4.exe` | (to be measured) | (to be measured) |
+| `wEdax-x86-64-v3.exe` | (to be measured) | (to be measured) |
+| `wEdax-x86-64.exe` | (to be measured) | (to be measured) |
+| `wEdax-x86-sse.exe` | (to be measured) | (to be measured) |
+| `wEdax-x86.exe` | (to be measured) | (to be measured) |
+
+- How it was measured, the number of runs and the state of the PC: (to be measured)
+
+Before and after the work on the speed (Windows, 64 slots):
+
+- Commit `3811706`, before the work on the speed, and commit `26940e9` of this version were both built with PGO. All ten builds used `/LTCG:PGO`, with every function optimized by PGO.
+- In all five executables, the depth, score, node count and line of each position were the same as with `3811706`, on 32 midgame positions at levels 16 and 18 and on the exact solves of fforum-20-39.
+- The node counts are 20,635,266 at level 16, 33,791,557 at level 18 and 88,844,139 on fforum-20-39, the same as in the record of v4.5.5-heath.24. There were 0 wrong moves or scores on fforum-20-39.
+- `-nnue-selftest 20000`: 0 differences in all five executables.
+- With an NNUE of width 32, the self test also had 0 differences, and the midgame at level 18 searched 32,082,026 nodes, as with `3811706` (five executables).
+- With `-nnue-stats on`, the midgame at level 18 also searched 33,791,557 nodes (five executables).
+- With 4 threads (`-n 4`), fforum-20-39 had 0 errors with both `wEdax-x86-64-v4.exe` and `wEdax-x86.exe`.
+- The 92 regression cases (`regression`, `book-learn`, `book-analyze`) were run with four builds without PGO: AVX-512, 32-bit SSE2, the settings of `wEdax-x86.exe`, and the same switched to the code for processors without SSE2. All 368 cases passed.
+
+Speed gained by the work on the speed (PGO builds of `3811706` and `26940e9`; ratio of CPU cycles, below 1 when `26940e9` is faster; four single-thread runs side by side, on a Windows PC with other programs running):
+
+| Case | Pairs | Median | Quartiles | Pairs faster |
+|---|---|---|---|---|
+| Noise: the same `-v4` executable twice, midgame level 18 | 8 | 0.9794 | 0.9026 to 1.0206 | 5/8 |
+| Noise: the same `-v3` executable twice, midgame level 18 | 6 | 1.0442 | 0.9254 to 1.0854 | 2/6 |
+| `-v4`, midgame level 16 | 10 | 0.9543 | 0.9066 to 0.9745 | 10/10 |
+| `-v4`, midgame level 18 | 10 | 0.9625 | 0.9276 to 1.0059 | 7/10 |
+| `-v4`, fforum-20-39 | 8 | 0.9759 | 0.9676 to 0.9937 | 7/8 |
+| `-v3`, midgame level 16 | 8 | 1.0202 | 0.9947 to 1.0458 | 2/8 |
+| `-v3`, midgame level 18 | 10 | 1.0060 | 0.9153 to 1.0481 | 5/10 |
+| `-v3`, fforum-20-39 | 6 | 0.9726 | 0.9677 to 0.9803 | 6/6 |
+| `wEdax-x86-64.exe`, midgame level 18 | 6 | 0.9381 | 0.8800 to 1.0181 | 5/6 |
+| `wEdax-x86-sse.exe`, midgame level 18 | 6 | 0.9289 | 0.8479 to 0.9596 | 6/6 |
+| `wEdax-x86.exe`, midgame level 18 | 6 | 0.9193 | 0.8330 to 0.9604 | 6/6 |
+
+- The midgame values of `-v3` are within the noise of the same executable run twice. This measurement does not tell whether it became slower.
+- The measurements made during the work on the speed gave 0.9071 for `-v4` in the midgame at level 18. Why it differs from the 0.9625 of this table was not investigated.
+
+Memory (measured during the work on the speed: PGO builds of `3811706` and `26940e9`, 32 midgame positions at level 18, peak working set; not checked separately):
+
+| Executable | `3811706` | `26940e9` |
+|---|---|---|
+| `wEdax-x86-64-v4.exe` | 285.2 MiB | 257.5 MiB |
+| `wEdax-x86-64-v3.exe` | 271.1 MiB | 257.6 MiB |
+| `wEdax-x86-64.exe` | 270.9 MiB | 257.6 MiB |
+| `wEdax-x86-sse.exe` | 271.7 MiB | 258.3 MiB |
+| `wEdax-x86.exe` | 271.9 MiB | 258.3 MiB |
+
+The NNUE of the executables without AVX2 (commit `8c8027a`):
+
+- With the three forms of the NNUE of `wEdax-x86.exe` (SSE2, MMX, 32-bit integers), the self test had 0 differences, and the node counts were those of v4.5.5-heath.24.
+- An intermediate PGO build from `bd7dce8` was timed on the same positions and depths, with the released v4.5.5-heath.23 = 1 (December 20):
+
+| Executable | Midgame level 18: heath.24 | Midgame level 18: intermediate build | Exact solves: heath.24 | Exact solves: intermediate build |
+|---|---|---|---|---|
+| `wEdax-x86.exe` | 3.21 | 1.17 | 1.22 | 0.97 |
+| `wEdax-x86-sse.exe` | 1.37 | 1.26 | 0.97 | 1.01 |
+| `wEdax-x86-64.exe` | 1.53 | 1.40 | 1.05 | 1.08 |
+| `wEdax-x86-64-v3.exe` (without this change) | 1.44 | 1.42 | 1.03 | 1.02 |
+| `wEdax-x86-64-v4.exe` (without this change) | 1.32 | 1.38 | 1.02 | 1.02 |
+
+- The intermediate build does not have the work on the speed (`023132c` to `26940e9`).
+
+The pruning on processors without SSE2 (commit `dacfbbb`):
+
+- Checked on a processor with SSE2, with a build whose check of the processor at start was changed to "no SSE2". On 6 positions at depth 12, it searched 29,656,342 nodes before the fix and 1,853,155 after it.
+- The machine code of `wEdax-x86.exe` of the released v4.5.5-heath.23 also has a place where 6 MMX instructions follow `emms` (not checked by running it).
+- Not checked on a real processor without SSE2.
+
+The second initialization of the DLL (commit `3811706`):
+
+- A DLL built with AddressSanitizer called `libedax_initialize` again after `libedax_terminate`. Before the fix, a read of freed memory (`heap-use-after-free`) was reported. After it, 5 initializations gave 0 reports and the same scores.
+- The regression tests of `3811706` also passed all 368 cases with the four builds.
+
+`score-decimals`:
+
+- In midgame positions, decimals were shown for 182 of 185 positions at level 18, and 152 of 165 at level 21. Otherwise the score stays whole.
+- Compared with searches of all moves in 1/128 disc from the start, at depths 4 to 6, 66 to 81% were exactly the same, the mean difference was 0.07 to 0.14 discs, and the largest 6.64 discs. The cause of the largest difference was not investigated.
+- Which of two moves differing only in the decimals is better was not checked.
+- With `on`, the node counts of 200 positions at levels 16, 18 and 21 were the same as with `off`.
+
+Evaluation data: the SHA-256 of `eval.dat` and of its four files are those of the ZIP of v4.5.5-heath.24 (checked in the records of the builds used for the comparisons).
+
+Not checked: whether the programs run correctly on a real processor without SSE2 and their speed there, a separate measurement of the lower memory use, the speed with 4 or more threads, the API tests of the three DLLs of this version, ThreadSanitizer, complete runs of GGS, GTP, Cassio and XBoard, whether the Android and ARM programs run correctly on devices and their speed, and the programs on macOS.
+
 ## v4.5.5-heath.24
 
 The error by the parity of the search depth:

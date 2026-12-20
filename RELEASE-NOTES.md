@@ -12,6 +12,7 @@ The table lists corresponding releases. Fixes to shared functionality are carrie
 
 | Heath (newedax) | C (nikque) | C (eval2) |
 |---|---|---|
+| heath.25 | nikque.37 | eval2.24 |
 | heath.24 | nikque.36 | eval2.23 |
 | heath.23 | nikque.36 | eval2.23 |
 | heath.22 | nikque.35 | eval2.22 |
@@ -37,6 +38,55 @@ The table lists corresponding releases. Fixes to shared functionality are carrie
 | newedax.3 | nikque.18 | eval2.6 |
 | newedax.2 | nikque.18 | eval2.6 |
 | newedax.1 | nikque.17 | eval2.5 |
+
+---
+
+## v4.5.5-heath.25
+
+An update of v4.5.5-heath.24. The executables for processors without AVX2 run the NNUE faster, and a bug that left the pruning nearly unused on processors without SSE2 is fixed. A new setting, `score-decimals`, shows the scores with two decimals. The evaluation data are the same as in heath.24.
+
+**Changes**
+
+- `wEdax-x86.exe` checks the processor when it starts, and runs the NNUE with SSE2, MMX or 32-bit integers, whichever the processor has. heath.24 used 32-bit integers even on processors with SSE2. In the release notes of heath.24, a midgame search at level 18 with this executable took about 3.3 times as long as with heath.23.
+- The executables without AVX2 (`wEdax-x86-64.exe`, `wEdax-x86-sse.exe` and `wEdax-x86.exe`) keep the weights of the NNUE as unsigned 8-bit integers. This does not use more memory.
+- The tables of the evaluation, the evaluation of sibling positions, the NNUE code and the move generation were reworked to make midgame searches lighter.
+- The engine uses about 13 to 28 MiB less memory than heath.24 (midgame, level 18, `-h 21`: about 28 MiB less with `wEdax-x86-64-v4.exe`, about 13 to 14 MiB with the other four).
+- Time to search to the same depth (heath.24 = 1):
+
+| Executable | Midgame, level 18 | Exact solves (fforum-20-39) |
+|---|---|---|
+| `wEdax-x86-64-v4.exe` | (to be measured) | (to be measured) |
+| `wEdax-x86-64-v3.exe` | (to be measured) | (to be measured) |
+| `wEdax-x86-64.exe` | (to be measured) | (to be measured) |
+| `wEdax-x86-sse.exe` | (to be measured) | (to be measured) |
+| `wEdax-x86.exe` | (to be measured) | (to be measured) |
+
+- New setting `score-decimals` (`off` by default): with `on`, the lines of a search (`hint`, `-solve` and others) show the score of a midgame search with two decimals ([chapter 14 of the manual](manual/en/14-reference.md)).
+  - Rounded, the score with decimals gives the whole score shown before. The search compares whole scores, so the decimals are only a guide within that whole score.
+  - A score whose decimals cannot be determined, and a score searched to the end of the game, are shown whole.
+  - "Show the values with two decimals (the search of Heath)" of nikque GUI 0.4.15 uses this setting.
+
+**Fixes**
+
+- On processors without SSE2 (Pentium III, Athlon XP and others), `wEdax-x86.exe` hardly used the midgame pruning (probcut), and its searches were very slow. On 6 positions searched to depth 12, it searched 29,656,342 nodes instead of 1,853,155.
+  - The cause was the MMX function that finds the legal moves. After it, floating-point numbers were no longer computed correctly. The end of the function is fixed (the same fix as [v4.5.5-nikque.37 of the C version](https://github.com/Nikque/edax-reversi-AVX/blob/edax-4.5.5-fixes/RELEASE-NOTES.md#v455-nikque37)).
+  - heath.24 had this bug. The executable of heath.23 has the same sequence of instructions.
+  - Processors with SSE2 and the other executables are not affected.
+- In the libedax DLLs, a second `libedax_initialize` after `libedax_terminate` read tables from freed memory (since heath.24). The second initialization now sets the tables of the NNUE again. The executables are not affected.
+
+**Compatibility**
+
+- `eval.dat` and its four files are the same as in heath.24. The file formats of `eval.dat` and of the books are also the same.
+- The results of searches (moves, scores and node counts) and the behavior of the books are the same as in heath.24. Only `wEdax-x86.exe` on processors without SSE2 gives other results, because its pruning now works.
+
+**Notes**
+
+- The five Windows x64 and x86 executables and the three DLLs are PGO builds.
+- The two Android executables and the two Android libraries are built without PGO, as in heath.24.
+
+**Not checked**: whether the programs run correctly on a real processor without SSE2, and their speed there (this was checked on a processor with SSE2, switched to the code for processors without SSE2); the lower memory use (measured only during the work on the speed); the speed with 4 or more threads; whether the Android and ARM programs run correctly on devices, and their speed.
+
+[Tests and measurements](docs/validation/newedax.en.md#v455-heath25)
 
 ---
 
