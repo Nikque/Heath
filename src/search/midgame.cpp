@@ -293,6 +293,10 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 	const bool nnue_pre = fast_nn && (NNUE_PLY_PRE[leaf_ply] != 0);
 	const int *const tilt_nn = NNUE_PLY_TILT[leaf_ply];
 	int best_raw = INT_MAX;
+#if EVAL_SLOTS > 48
+	NnueSiblingCache nn_cache;
+	nn_cache.state = 0;
+#endif
 
 	x = NOMOVE;
 	do {
@@ -316,20 +320,22 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 		if (eval_leaf_hook) { Board child; board_next(&board0.board, x, &child); eval_leaf_hook(&child); }
 #endif
 #if EVAL_SLOTS > 48
+		unsigned long long cmask = 0;
 		if (lin_state == 2) {
-			const unsigned long long cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
+			cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
 			score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, cmask);
 		} else if (lin_state == 0) {
 			if (moves) {
 				parent_sum = accumlate_eval_flat_save(flat_t, flat_s0, Ev.feature.us, parent_w);
-				leaf1_mask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
+				cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
+				leaf1_mask = cmask;
 				score = parent_sum;
 				lin_state = 1;
 			} else {
 				score = accumlate_eval_flat(flat_t, flat_s0, Ev.feature.us);
 			}
 		} else if (!moves) {
-			const unsigned long long cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
+			cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
 			score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, leaf1_mask | cmask);
 		} else {
 			int psum = parent_sum;
@@ -342,7 +348,7 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 			}
 			parent_sum = psum;
 			lin_state = 2;
-			const unsigned long long cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
+			cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
 			score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, cmask);
 		}
 #else
@@ -358,7 +364,13 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 				continue;
 			}
 			if (raw >= raw_nnue_lo && raw <= raw_nnue_hi) {
+#if EVAL_SLOTS > 48
+				const int r = PARITY
+					? nnue_residual_sibling_even(leaf_ply, &Ev, &search->eval, cmask, moves != 0, &nn_cache)
+					: nnue_residual_sibling_odd(leaf_ply, &Ev, &search->eval, cmask, moves != 0, &nn_cache);
+#else
 				const int r = nnue_residual(&Ev, leaf_empties);
+#endif
 				score = nnue_pre ? eval_tilt_apply_table(tilt_nn, raw + r) : (eval_tilt_apply_table(tilt_T, raw) + r);
 			} else {
 				score = eval_tilt_apply_table(tilt_T, raw);
