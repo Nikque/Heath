@@ -93,12 +93,12 @@ typedef struct Eval_weight {
 /** number of plies */
 enum { EVAL_N_2PLY = 54 / 2 };	// decreased from 60 in 4.5.1
 
-extern Eval_weight (*EVAL_WEIGHT)[EVAL_N_2PLY - 1];	// for 2..53, interleaved (AVX-512: NULL after eval_open(), which keeps EVAL_FLAT only)
-#ifdef __AVX512F__
-/** the weights of each ply from 0 to 60 in one table of shorts: fewer cache lines than the interleaved table */
-enum { EVAL_FLAT_N = (int) (sizeof (Eval_weight) / 4) };
+extern Eval_weight (*EVAL_WEIGHT)[EVAL_N_2PLY - 1];	// unused at runtime (NULL); search reads EVAL_FLAT_PLY
+/** compact per-ply table of the 15 active 10-square patterns (C10, S100, X[0..12]) for plies 2..53 */
+enum { EVAL_FLAT_TABLES = 15, EVAL_FLAT_TABLE_N = 59049, EVAL_FLAT_N = EVAL_FLAT_TABLES * EVAL_FLAT_TABLE_N, EVAL_FLAT_PLIES = (EVAL_N_2PLY - 1) * 2 };
 extern short *EVAL_FLAT;
-#endif
+extern const short *EVAL_FLAT_PLY[61];
+extern short EVAL_FLAT_S0[61];
 
 #if EVAL_MOBILITY
 extern short EVAL_MOBILITY_WEIGHT[61][64];	// for each ply: side to move [0..31], opponent [32..63]

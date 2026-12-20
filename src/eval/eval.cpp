@@ -1043,28 +1043,9 @@ convert_end:
  *
  * @param file File name of the evaluation function data.
  */
-#ifdef __AVX512F__
 short *EVAL_FLAT;
-
-/**
- * @brief Copy the interleaved weights to one table for each ply.
- */
-static void eval_flat(void)
-{
-	free(EVAL_FLAT);
-	EVAL_FLAT = (short *) malloc(sizeof (short) * 61 * EVAL_FLAT_N);
-	if (EVAL_FLAT == NULL) fatal_error("Cannot allocate evaluation weights.\n");
-	for (int ply = 0; ply <= 60; ++ply) {
-		int p = ply - 2;
-		if (p < 0) p = 0;
-		p >>= 1;
-		if (p >= EVAL_N_2PLY - 1) p = EVAL_N_2PLY - 2;
-		const short *a = (const short *) &(*EVAL_WEIGHT)[p];
-		short *t = EVAL_FLAT + (size_t) ply * EVAL_FLAT_N;
-		for (int i = 0; i < EVAL_FLAT_N; ++i) t[i] = a[2 * i + (ply & 1)];
-	}
-}
-#endif
+const short *EVAL_FLAT_PLY[61];
+short EVAL_FLAT_S0[61];
 
 #if EVAL_SLOTS == 48
 /**
@@ -1107,7 +1088,6 @@ static void eval_load(const char* file, const bool any_model)
 	int r;
 	FILE* f;
 	short *w;
-	Eval_weight *pe;
 	SymetryPacking (*P)[2];
 	SymetryPacking *pp;
 	static const int kd_S10[] = { 19683, 6561, 2187, 729, 243, 81, 27, 9, 3, 1 };
@@ -1169,9 +1149,11 @@ static void eval_load(const char* file, const bool any_model)
 
 	free(T);
 
-	// allocation
-	EVAL_WEIGHT = (Eval_weight(*)[EVAL_N_2PLY - 1]) malloc(sizeof(*EVAL_WEIGHT));
-	if (EVAL_WEIGHT == NULL) fatal_error("Cannot allocate evaluation weights.\n");
+	// allocation (compact per-ply flat tables: 52 plies x 15 active tables)
+	free(EVAL_FLAT);
+	EVAL_FLAT = (short *) malloc(sizeof (short) * (size_t) EVAL_FLAT_PLIES * EVAL_FLAT_N);
+	if (EVAL_FLAT == NULL) fatal_error("Cannot allocate evaluation weights.\n");
+	short flat_s0[EVAL_FLAT_PLIES];
 
 	// data reading
 	f = file_open(file, "rb");
@@ -1214,49 +1196,35 @@ static void eval_load(const char* file, const bool any_model)
 
 		if (header.swap) for (i = 0; i < n_w; ++i) w[i] = bswap_short(w[i]);
 
-		pe = (Eval_weight *)((*EVAL_WEIGHT)[(ply - 2) >> 1].S0 + (ply & 1));
+		short *const dst = EVAL_FLAT + (size_t) (ply - 2) * EVAL_FLAT_N;
 		pp = *P + (ply & 1);
-		for (k = 0; k < 19683; k++) {
-			*(pe->C9[k]) = w[pp->EVAL_C9[k] + EVAL_PACKED_OFS[0]];
-		}
 		for (k = 0; k < 59049; k++) {
-			*(pe->C10[k]) = w[pp->EVAL_C10[k] + EVAL_PACKED_OFS[1]];
-			i = pp->EVAL_S10[k];
-			*(pe->S100[k]) = w[i + EVAL_PACKED_OFS[2]];
-			*(pe->S101[k]) = w[i + EVAL_PACKED_OFS[3]];
+			dst[k] = w[pp->EVAL_C10[k] + EVAL_PACKED_OFS[1]];
+			dst[EVAL_FLAT_TABLE_N + k] = w[pp->EVAL_S10[k] + EVAL_PACKED_OFS[2]];
 		}
-		for (k = 0; k < 6561; k++) {
-			i = pp->EVAL_S8[k];
-			*(pe->S8x4[k]) = w[i + EVAL_PACKED_OFS[4]];
-			*(pe->S8x4[k + 6561]) = w[i + EVAL_PACKED_OFS[5]];
-			*(pe->S8x4[k + 13122]) = w[i + EVAL_PACKED_OFS[6]];
-			*(pe->S8x4[k + 19683]) = w[i + EVAL_PACKED_OFS[7]];
-		}
-		for (k = 0; k < 2187; k++) {
-			*(pe->S7654[k]) = w[pp->EVAL_S7[k] + EVAL_PACKED_OFS[8]];
-		}
-		for (k = 0; k < 729; k++) {
-			*(pe->S7654[k + 2187]) = w[pp->EVAL_S6[k] + EVAL_PACKED_OFS[9]];
-		}
-		for (k = 0; k < 243; k++) {
-			*(pe->S7654[k + 2916]) = w[pp->EVAL_S5[k] + EVAL_PACKED_OFS[10]];
-		}
-		for (k = 0; k < 81; k++) {
-			*(pe->S7654[k + 3159]) = w[pp->EVAL_S4[k] + EVAL_PACKED_OFS[11]];
-		}
-		*(pe->S0) = w[EVAL_PACKED_OFS[12]];
+		flat_s0[ply - 2] = w[EVAL_PACKED_OFS[12]];
 #if EVAL_XGROUPS
 		// extra groups: the file weights (from the side to move at an even ply), or 0 if the file has none
 		{
 			const short *wx = w + EVAL_N_PACKED;
 			for (i = 0; i < 13; wx += EVAL_X_SIZE[i++]) {
-				for (k = 0; k < EVAL_N_X; k++) *(pe->X[i][k]) = 0;
+				short *const xd = dst + (size_t) (2 + i) * EVAL_FLAT_TABLE_N;
+				for (k = 0; k < EVAL_N_X; k++) xd[k] = 0;
 				if (header.n_group == EVAL2_N_GROUP) continue;
-				if (ply & 1) for (k = 0; k < EVAL_X_SIZE[i]; k++) *(pe->X[i][k]) = wx[OPPONENT_FEATURE[k + EVAL_X_BASE[i]]];
-				else for (k = 0; k < EVAL_X_SIZE[i]; k++) *(pe->X[i][k]) = wx[k];
+				if (ply & 1) for (k = 0; k < EVAL_X_SIZE[i]; k++) xd[k] = wx[OPPONENT_FEATURE[k + EVAL_X_BASE[i]]];
+				else for (k = 0; k < EVAL_X_SIZE[i]; k++) xd[k] = wx[k];
 			}
 		}
 #endif
+	}
+	for (ply = 0; ply <= 60; ++ply) {
+		int p = ply - 2;
+		if (p < 0) p = 0;
+		p >>= 1;
+		if (p >= EVAL_N_2PLY - 1) p = EVAL_N_2PLY - 2;
+		const int idx = (p << 1) | (ply & 1);
+		EVAL_FLAT_PLY[ply] = EVAL_FLAT + (size_t) idx * EVAL_FLAT_N;
+		EVAL_FLAT_S0[ply] = flat_s0[idx];
 	}
 
 #if EVAL_MOBILITY
@@ -1291,9 +1259,6 @@ static void eval_load(const char* file, const bool any_model)
 #endif
 
 	// f = file_open("eval.bin", "wb");
-#ifdef __AVX512F__
-	eval_flat();
-#endif
 	// fwrite(*EVAL_WEIGHT, sizeof(Eval_weight), EVAL_N_PLY, f);
 	// fclose(f);
 }
@@ -1512,10 +1477,6 @@ void eval_open(const char* file)
 	eval_load(file, false);
 	eval_tilt_open(file);
 	probcut_model_open(file);
-#ifdef __AVX512F__
-	free(EVAL_WEIGHT);	// the search reads EVAL_FLAT only (eval_load() keeps the interleaved table)
-	EVAL_WEIGHT = NULL;
-#endif
 	nnue_open(EVAL_FILE);	// the residual networks, if any
 	options_network_defaults(NNUE_LOADED && options.nnue_lazy > 0);
 }
@@ -1529,10 +1490,9 @@ void eval_close(void)
 	nnue_close();
 	free(OPPONENT_FEATURE);
 	OPPONENT_FEATURE = NULL;
-#ifdef __AVX512F__
 	free(EVAL_FLAT);
 	EVAL_FLAT = NULL;
-#endif
+	for (int p = 0; p < 61; ++p) { EVAL_FLAT_PLY[p] = nullptr; EVAL_FLAT_S0[p] = 0; }
 	free(EVAL_WEIGHT);
 	EVAL_WEIGHT = NULL;
 	free(EVAL_FILE);
