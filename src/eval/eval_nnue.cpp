@@ -27,6 +27,19 @@ enum {
 	NNUE_HEADER = 128,
 };
 
+/**
+ * x86 without AVX2: the weights of the rows are kept as unsigned bytes, weight + 128. The sums of the even and the odd
+ * bytes of the rows then need neither a conversion of each row to 16-bit integers nor its signs.
+ */
+#if !defined(__AVX2__) && (defined(hasSSE2) || defined(USE_MSVC_X86) || defined(USE_GAS_X86) || defined(_M_IX86) || defined(__i386__))
+	#define NNUE_ROWS_UNSIGNED 1
+	typedef unsigned char NnueRow;
+	enum { NNUE_ROW_BIAS = 128 };
+#else
+	typedef signed char NnueRow;
+	enum { NNUE_ROW_BIAS = 0 };
+#endif
+
 /** Table of the slot i (0 to 63): as accumlate_eval() reads them */
 static const unsigned char NNUE_SLOT_TABLE[64] = {
 	13, 13, 13, 13,  0,  0,  0,  0,  1,  1,  1,  1, 12, 12, 12, 12,
@@ -46,7 +59,7 @@ typedef struct NnueHead {
 
 typedef struct NnueNet {
 	int W;	/**< width of the first layer (16, 32 or 64) */
-	signed char *ft;	/**< [row][W], aligned on 64 bytes */
+	NnueRow *ft;	/**< [row][W], aligned on 64 bytes; weight + NNUE_ROW_BIAS */
 	void *ft_mem;	/**< allocation of ft */
 	alignas(64) short ft_bias[NNUE_MAX_W];	/**< 1/512 */
 	NnueHead head[NNUE_MAX_HEADS];
@@ -265,9 +278,12 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 	const size_t ft_size = (size_t) NNUE_N_ROWS * W;
 	N->ft_mem = malloc(ft_size + 64);
 	if (N->ft_mem == NULL) { warn("nnue: cannot allocate %zu bytes: the network is not used\n", ft_size); fclose(f); return false; }
-	N->ft = (signed char *) (((uintptr_t) N->ft_mem + 63) & ~(uintptr_t) 63);
+	N->ft = (NnueRow *) (((uintptr_t) N->ft_mem + 63) & ~(uintptr_t) 63);
 	N->W = W;
 	ok = nnue_read(f, N->ft, ft_size) && nnue_read(f, N->ft_bias, 2 * W);
+#ifdef NNUE_ROWS_UNSIGNED
+	if (ok) for (size_t k = 0; k < ft_size; ++k) N->ft[k] = (NnueRow) (N->ft[k] + NNUE_ROW_BIAS);	// (modulo 256)
+#endif
 	for (int hd = 0; ok && hd < n_heads; ++hd) {
 		NnueHead *H = N->head + hd;
 		for (int j = 0; ok && j < NNUE_H; ++j) ok = nnue_read(f, H->l1_w[j], K);
@@ -376,7 +392,7 @@ static int nnue_forward_ref(const NnueNet *N, const unsigned short *u, const int
 	int a[NNUE_MAX_W], x[NNUE_MAX_K];
 	for (int j = 0; j < W; ++j) {
 		int s = 0;
-		for (int i = 0; i < 64; ++i) s += N->ft[((size_t) N->row_base[i] + u[i]) * W + j];
+		for (int i = 0; i < 64; ++i) s += N->ft[((size_t) N->row_base[i] + u[i]) * W + j] - NNUE_ROW_BIAS;
 		if (s < -4095) s = -4095; else if (s > 4095) s = 4095;
 		int t = s * 8 + N->ft_bias[j];
 		a[j] = t < 0 ? 0 : t > 512 ? 512 : t;
@@ -540,32 +556,40 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 		return nnue_round_net(N, nnue_head_simd(xs, 8, H));
 	}
 }
-#elif defined(hasSSE2)
-/** W = 16, 32 or 64, in blocks of 16 bytes: the sums of the even and odd bytes of the rows, then the order of the neurons */
+#else
+#if defined(NNUE_ROWS_UNSIGNED) && (defined(hasSSE2) || defined(USE_MSVC_X86))
+#define NNUE_SSE2
+/** SSE2: the sums of the even and of the odd bytes of the rows, in blocks of 32 bytes, then the order of the neurons */
 template <int W>
 static inline int nnue_forward_sse2(const NnueNet *N, const unsigned short *u, const NnueHead *H)
 {
-	constexpr int K = W / 2;
-	const signed char *const ft = N->ft;
-	const __m128i c80 = _mm_set1_epi8((char) 0x80), c8192 = _mm_set1_epi16(64 * 128), zero = _mm_setzero_si128();
+	constexpr int K = W / 2, BLOCK = W < 32 ? W : 32, NB = BLOCK / 16;
+	const __m128i zero = _mm_setzero_si128(), c8192 = _mm_set1_epi16(64 * NNUE_ROW_BIAS);
 	const __m128i lo4095 = _mm_set1_epi16(-4095), hi4095 = _mm_set1_epi16(4095), c512 = _mm_set1_epi16(512), c127 = _mm_set1_epi16(127);
-	const signed char *row[64];
-	for (int i = 0; i < 64; ++i) row[i] = ft + ((size_t) N->row_base[i] + u[i]) * W;
+	const NnueRow *row[64];
+	for (int i = 0; i < 64; ++i) {
+		row[i] = N->ft + ((size_t) N->row_base[i] + u[i]) * W;
+		for (int q = 0; q < W; q += 64) _mm_prefetch((const char *) (row[i] + q), _MM_HINT_T0);
+	}
 	alignas(16) short a[W], xs[K < 16 ? 16 : K];
-	for (int q = 0; q < W; q += 16) {
-		__m128i all = zero, odd = zero;	// sums of the words (even + 256 odd, modulo 65536) and of their high bytes
-		for (int i = 0; i < 64; ++i) {
-			const __m128i r = _mm_xor_si128(_mm_load_si128((const __m128i *) (row[i] + q)), c80);	// weight + 128
-			all = _mm_add_epi16(all, r);
-			odd = _mm_add_epi16(odd, _mm_srli_epi16(r, 8));
-		}
-		const __m128i even = _mm_sub_epi16(_mm_sub_epi16(all, _mm_slli_epi16(odd, 8)), c8192);	// (64 x 255 < 65536)
-		odd = _mm_sub_epi16(odd, c8192);
-		__m128i s[2] = {_mm_unpacklo_epi16(even, odd), _mm_unpackhi_epi16(even, odd)};
-		for (int h = 0; h < 2; ++h) {
-			s[h] = _mm_min_epi16(_mm_max_epi16(s[h], lo4095), hi4095);
-			s[h] = _mm_adds_epi16(_mm_slli_epi16(s[h], 3), _mm_load_si128((const __m128i *) (N->ft_bias + q + 8 * h)));
-			_mm_store_si128((__m128i *) (a + q + 8 * h), _mm_min_epi16(_mm_max_epi16(s[h], zero), c512));
+	for (int q = 0; q < W; q += BLOCK) {
+		__m128i all[NB], odd[NB];	// sums of the words (even + 256 odd, modulo 65536) and of their high bytes
+		for (int v = 0; v < NB; ++v) all[v] = odd[v] = zero;
+		for (int i = 0; i < 64; ++i)
+			for (int v = 0; v < NB; ++v) {
+				const __m128i r = _mm_load_si128((const __m128i *) (row[i] + q + 16 * v));
+				all[v] = _mm_add_epi16(all[v], r);
+				odd[v] = _mm_add_epi16(odd[v], _mm_srli_epi16(r, 8));
+			}
+		for (int v = 0; v < NB; ++v) {
+			const __m128i even = _mm_sub_epi16(_mm_sub_epi16(all[v], _mm_slli_epi16(odd[v], 8)), c8192),	// (64 x 255 < 65536)
+				od = _mm_sub_epi16(odd[v], c8192);
+			__m128i s[2] = {_mm_unpacklo_epi16(even, od), _mm_unpackhi_epi16(even, od)};
+			for (int h = 0; h < 2; ++h) {
+				s[h] = _mm_min_epi16(_mm_max_epi16(s[h], lo4095), hi4095);
+				s[h] = _mm_adds_epi16(_mm_slli_epi16(s[h], 3), _mm_loadu_si128((const __m128i *) (N->ft_bias + q + 16 * v + 8 * h)));
+				_mm_store_si128((__m128i *) (a + q + 16 * v + 8 * h), _mm_min_epi16(_mm_max_epi16(s[h], zero), c512));
+			}
 		}
 	}
 	for (int k = 0; k < K; k += 8) {	// x_k = a_k a_{k + K}
@@ -576,7 +600,7 @@ static inline int nnue_forward_sse2(const NnueNet *N, const unsigned short *u, c
 	for (int v = 0; v < 4; ++v) t[v] = _mm_loadu_si128((const __m128i *) (H->l1_b + 4 * v));
 	for (int g = 0; g < K / 2; ++g) {
 		const __m128i b = _mm_set1_epi32((int) ((unsigned) (unsigned short) xs[2 * g] | (unsigned) (unsigned short) xs[2 * g + 1] << 16));
-		for (int v = 0; v < 4; ++v) t[v] = _mm_add_epi32(t[v], _mm_madd_epi16(b, _mm_load_si128((const __m128i *) (H->l1_pair[g] + 8 * v))));
+		for (int v = 0; v < 4; ++v) t[v] = _mm_add_epi32(t[v], _mm_madd_epi16(b, _mm_loadu_si128((const __m128i *) (H->l1_pair[g] + 8 * v))));
 	}
 	__m128i o = zero;
 	for (int v = 0; v < 2; ++v) {	// (the saturation of the packs is past the clip to 0..127)
@@ -588,43 +612,88 @@ static inline int nnue_forward_sse2(const NnueNet *N, const unsigned short *u, c
 	o = _mm_add_epi32(o, _mm_shuffle_epi32(o, 0xb1));
 	return H->out_b + _mm_cvtsi128_si32(o);
 }
+#endif
 
-static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const int hd)
+#ifndef hasSSE2	// (a build for processors that all have SSE2 needs nothing below)
+#if defined(NNUE_ROWS_UNSIGNED) && (defined(hasMMX) || defined(USE_MSVC_X86))
+#define NNUE_MMX
+/** MMX: the sums of the even and of the odd bytes of the rows, and the hidden layer; 32-bit integers between them */
+template <int W>
+static int nnue_forward_mmx(const NnueNet *N, const unsigned short *u, const NnueHead *H)
 {
-	const NnueHead *H = N->head + hd;
-	const int o = N->W == 64 ? nnue_forward_sse2<64>(N, u, H) : N->W == 32 ? nnue_forward_sse2<32>(N, u, H) : nnue_forward_sse2<16>(N, u, H);
-	return nnue_round_net(N, o);
+	constexpr int K = W / 2;
+	const NnueRow *row[64];
+	for (int i = 0; i < 64; ++i) row[i] = N->ft + ((size_t) N->row_base[i] + u[i]) * W;
+	union { __m64 v[W / 8]; unsigned short s[W / 2]; } all, odd;
+	union { __m64 v[K / 4]; short s[K]; int pair[K / 2]; } x;
+	for (int q = 0; q < W; q += 16) {
+		__m64 a0 = _mm_setzero_si64(), a1 = a0, o0 = a0, o1 = a0;
+		for (int i = 0; i < 64; ++i) {
+			const __m64 *r = (const __m64 *) (row[i] + q);
+			const __m64 r0 = r[0], r1 = r[1];
+			a0 = _mm_add_pi16(a0, r0); o0 = _mm_add_pi16(o0, _mm_srli_pi16(r0, 8));
+			a1 = _mm_add_pi16(a1, r1); o1 = _mm_add_pi16(o1, _mm_srli_pi16(r1, 8));
+		}
+		all.v[q / 8] = _mm_sub_pi16(a0, _mm_slli_pi16(o0, 8)); odd.v[q / 8] = o0;
+		all.v[q / 8 + 1] = _mm_sub_pi16(a1, _mm_slli_pi16(o1, 8)); odd.v[q / 8 + 1] = o1;
+	}
+	int b[W];
+	for (int j = 0; j < W; ++j) {
+		int s = (int) (j & 1 ? odd.s[j / 2] : all.s[j / 2]) - 64 * NNUE_ROW_BIAS;
+		s = s < -4095 ? -4095 : s > 4095 ? 4095 : s;
+		s = s * 8 + N->ft_bias[j];
+		b[j] = s < 0 ? 0 : s > 512 ? 512 : s;
+	}
+	for (int k = 0; k < K; ++k) { const int p = (b[k] * b[k + K]) >> 11; x.s[k] = (short) (p < 127 ? p : 127); }
+	union { __m64 v[NNUE_H / 2]; int i[NNUE_H]; } t;
+	memcpy(t.i, H->l1_b, sizeof t.i);
+	for (int h = 0; h < NNUE_H / 2; h += 4) {
+		__m64 t0 = t.v[h], t1 = t.v[h + 1], t2 = t.v[h + 2], t3 = t.v[h + 3];
+		for (int g = 0; g < K / 2; ++g) {
+			if (x.pair[g] == 0) continue;
+			const __m64 p = _mm_set1_pi32(x.pair[g]), *w = (const __m64 *) H->l1_pair[g] + h;
+			t0 = _mm_add_pi32(t0, _mm_madd_pi16(p, w[0])); t1 = _mm_add_pi32(t1, _mm_madd_pi16(p, w[1]));
+			t2 = _mm_add_pi32(t2, _mm_madd_pi16(p, w[2])); t3 = _mm_add_pi32(t3, _mm_madd_pi16(p, w[3]));
+		}
+		t.v[h] = t0; t.v[h + 1] = t1; t.v[h + 2] = t2; t.v[h + 3] = t3;
+	}
+	_mm_empty();
+	int o = H->out_b;
+	for (int j = 0; j < NNUE_H; ++j) {
+		const int z = t.i[j] >> 6;
+		o += (z < 0 ? 0 : z > 127 ? 127 : z) * H->out_w[j];
+	}
+	return o;
 }
-#else
+#endif
+
 /** Loops of constant lengths on short integers, row by row: the compilers for ARM vectorize them */
 template <int W>
 static inline int nnue_forward_loops(const NnueNet *N, const unsigned short *u, const NnueHead *H)
 {
 	constexpr int K = W / 2;
-	const signed char *const ft = N->ft;
 	short s[W];
-#if defined(_M_IX86) || defined(__i386__)	// without SSE2: two sums in 32 bits
+#ifdef NNUE_ROWS_UNSIGNED	// without MMX: two sums in 32 bits (64 x 255 < 65536)
 	unsigned int even[W / 4] = {}, odd[W / 4] = {};
 	for (int i = 0; i < 64; ++i) {
-		const signed char *row = ft + ((size_t) N->row_base[i] + u[i]) * W;
+		const NnueRow *const row = N->ft + ((size_t) N->row_base[i] + u[i]) * W;
 		for (int q = 0; q < W / 4; ++q) {
 			unsigned int r;
 			memcpy(&r, row + 4 * q, 4);
-			r ^= 0x80808080u;	// weight + 128
 			even[q] += r & 0x00ff00ffu;
 			odd[q] += (r >> 8) & 0x00ff00ffu;
 		}
 	}
-	for (int q = 0; q < W / 4; ++q) {	// (64 x 255 < 65536)
-		s[4 * q] = (short) ((int) (even[q] & 0xffff) - 64 * 128);
-		s[4 * q + 1] = (short) ((int) (odd[q] & 0xffff) - 64 * 128);
-		s[4 * q + 2] = (short) ((int) (even[q] >> 16) - 64 * 128);
-		s[4 * q + 3] = (short) ((int) (odd[q] >> 16) - 64 * 128);
+	for (int q = 0; q < W / 4; ++q) {
+		s[4 * q] = (short) ((int) (even[q] & 0xffff) - 64 * NNUE_ROW_BIAS);
+		s[4 * q + 1] = (short) ((int) (odd[q] & 0xffff) - 64 * NNUE_ROW_BIAS);
+		s[4 * q + 2] = (short) ((int) (even[q] >> 16) - 64 * NNUE_ROW_BIAS);
+		s[4 * q + 3] = (short) ((int) (odd[q] >> 16) - 64 * NNUE_ROW_BIAS);
 	}
 #else
 	for (int j = 0; j < W; ++j) s[j] = 0;
 	for (int i = 0; i < 64; ++i) {
-		const signed char *row = ft + ((size_t) N->row_base[i] + u[i]) * W;
+		const NnueRow *row = N->ft + ((size_t) N->row_base[i] + u[i]) * W;
 		for (int j = 0; j < W; ++j) s[j] = (short) (s[j] + row[j]);	// |s| <= 64 * 128
 	}
 #endif
@@ -651,11 +720,27 @@ static inline int nnue_forward_loops(const NnueNet *N, const unsigned short *u, 
 	}
 	return o;
 }
+#endif
+
+/** The fastest form the processor has: a build for all x86 processors (no hasSSE2, no hasMMX) looks at it when the program starts (init_mmx()) */
+template <int W>
+static inline int nnue_forward_w(const NnueNet *N, const unsigned short *u, const NnueHead *H)
+{
+#ifdef NNUE_SSE2
+	if (hasSSE2) return nnue_forward_sse2<W>(N, u, H);
+#endif
+#ifndef hasSSE2
+  #ifdef NNUE_MMX
+	if (hasMMX) return nnue_forward_mmx<W>(N, u, H);
+  #endif
+	return nnue_forward_loops<W>(N, u, H);
+#endif
+}
 
 static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const int hd)
 {
 	const NnueHead *H = N->head + hd;
-	const int o = N->W == 64 ? nnue_forward_loops<64>(N, u, H) : N->W == 32 ? nnue_forward_loops<32>(N, u, H) : nnue_forward_loops<16>(N, u, H);
+	const int o = N->W == 64 ? nnue_forward_w<64>(N, u, H) : N->W == 32 ? nnue_forward_w<32>(N, u, H) : nnue_forward_w<16>(N, u, H);
 	return nnue_round_net(N, o);
 }
 #endif
@@ -682,7 +767,7 @@ int nnue_debug(const Eval *leaf, const int leaf_empties, unsigned short *u)
 	int a[NNUE_MAX_W], x[NNUE_MAX_K];
 	for (int j = 0; j < W; ++j) {
 		int s = 0;
-		for (int i = 0; i < 64; ++i) s += N->ft[((size_t) N->row_base[i] + u[i]) * W + j];
+		for (int i = 0; i < 64; ++i) s += N->ft[((size_t) N->row_base[i] + u[i]) * W + j] - NNUE_ROW_BIAS;
 		if (s < -4095) s = -4095; else if (s > 4095) s = 4095;
 		int t = s * 8 + N->ft_bias[j];
 		a[j] = t < 0 ? 0 : t > 512 ? 512 : t;
