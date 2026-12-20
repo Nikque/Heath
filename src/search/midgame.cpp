@@ -37,92 +37,30 @@
  * @return An evaluated score.
  */
 #if EVAL_SLOTS > 48
-static const unsigned int EVAL_SLOT_OFFSET[64] = {
-	13 * 59049u, 13 * 59049u, 13 * 59049u, 13 * 59049u,  0 * 59049u,  0 * 59049u,  0 * 59049u,  0 * 59049u,
-	 1 * 59049u,  1 * 59049u,  1 * 59049u,  1 * 59049u, 12 * 59049u, 12 * 59049u, 12 * 59049u, 12 * 59049u,
-	 8 * 59049u,  8 * 59049u,  8 * 59049u,  8 * 59049u, 10 * 59049u, 10 * 59049u, 10 * 59049u, 10 * 59049u,
-	11 * 59049u, 11 * 59049u, 11 * 59049u, 11 * 59049u,  9 * 59049u,  9 * 59049u, 14 * 59049u, 14 * 59049u,
-	14 * 59049u, 14 * 59049u, 13 * 59049u, 13 * 59049u, 13 * 59049u, 13 * 59049u,  7 * 59049u,  7 * 59049u,
-	 7 * 59049u,  7 * 59049u,  7 * 59049u,  7 * 59049u,  7 * 59049u,  7 * 59049u,  6 * 59049u,  6 * 59049u,
-	 2 * 59049u,  2 * 59049u,  2 * 59049u,  2 * 59049u,  3 * 59049u,  3 * 59049u,  3 * 59049u,  3 * 59049u,
-	 4 * 59049u,  4 * 59049u,  4 * 59049u,  4 * 59049u,  5 * 59049u,  5 * 59049u,  5 * 59049u,  5 * 59049u
-};
-
-static inline int accumlate_eval_flat(const short *t, const int s0_val, const unsigned short *f)
+static EDAX_FORCE_INLINE int accumlate_eval_flat(const short *t, const int s0_val, const unsigned short *f)
 {
 	enum { W_N = EVAL_FLAT_TABLE_N };
 	const short *c10 = t;
 	const short *s0 = t + W_N;
 	const short *x = t + 2 * W_N;
-	int sum = s0_val + c10[f[4]] + c10[f[5]] + c10[f[6]] + c10[f[7]]
-	  + s0[f[8]] + s0[f[9]] + s0[f[10]] + s0[f[11]];
-	sum += x[f[48]] + x[f[49]] + x[f[50]] + x[f[51]] + x[W_N + f[52]] + x[W_N + f[53]] + x[W_N + f[54]] + x[W_N + f[55]]
-	  + x[2 * W_N + f[56]] + x[2 * W_N + f[57]] + x[2 * W_N + f[58]] + x[2 * W_N + f[59]]
+	const int a0 = s0_val + c10[f[4]] + c10[f[5]] + c10[f[6]] + c10[f[7]]
+	  + s0[f[8]] + s0[f[9]] + s0[f[10]] + s0[f[11]]
+	  + x[f[48]] + x[f[49]] + x[f[50]] + x[f[51]]
+	  + x[W_N + f[52]] + x[W_N + f[53]] + x[W_N + f[54]] + x[W_N + f[55]];
+	const int a1 = x[2 * W_N + f[56]] + x[2 * W_N + f[57]] + x[2 * W_N + f[58]] + x[2 * W_N + f[59]]
 	  + x[3 * W_N + f[60]] + x[3 * W_N + f[61]] + x[3 * W_N + f[62]] + x[3 * W_N + f[63]]
 	  + x[4 * W_N + f[46]] + x[4 * W_N + f[47]]
-	  + x[5 * W_N + f[38]] + x[5 * W_N + f[39]] + x[5 * W_N + f[40]] + x[5 * W_N + f[41]]
-	  + x[5 * W_N + f[42]] + x[5 * W_N + f[43]] + x[5 * W_N + f[44]] + x[5 * W_N + f[45]]
+	  + x[5 * W_N + f[38]] + x[5 * W_N + f[39]] + x[5 * W_N + f[40]] + x[5 * W_N + f[41]];
+	const int a2 = x[5 * W_N + f[42]] + x[5 * W_N + f[43]] + x[5 * W_N + f[44]] + x[5 * W_N + f[45]]
 	  + x[6 * W_N + f[16]] + x[6 * W_N + f[17]] + x[6 * W_N + f[18]] + x[6 * W_N + f[19]]
 	  + x[7 * W_N + f[28]] + x[7 * W_N + f[29]]
 	  + x[8 * W_N + f[20]] + x[8 * W_N + f[21]] + x[8 * W_N + f[22]] + x[8 * W_N + f[23]]
-	  + x[9 * W_N + f[24]] + x[9 * W_N + f[25]] + x[9 * W_N + f[26]] + x[9 * W_N + f[27]]
-	  + x[10 * W_N + f[12]] + x[10 * W_N + f[13]] + x[10 * W_N + f[14]] + x[10 * W_N + f[15]]
+	  + x[9 * W_N + f[24]] + x[9 * W_N + f[25]] + x[9 * W_N + f[26]] + x[9 * W_N + f[27]];
+	const int a3 = x[10 * W_N + f[12]] + x[10 * W_N + f[13]] + x[10 * W_N + f[14]] + x[10 * W_N + f[15]]
 	  + x[11 * W_N + f[0]] + x[11 * W_N + f[1]] + x[11 * W_N + f[2]] + x[11 * W_N + f[3]]
 	  + x[11 * W_N + f[34]] + x[11 * W_N + f[35]] + x[11 * W_N + f[36]] + x[11 * W_N + f[37]]
 	  + x[12 * W_N + f[30]] + x[12 * W_N + f[31]] + x[12 * W_N + f[32]] + x[12 * W_N + f[33]];
-	return sum;
-}
-
-static inline int accumlate_eval_flat_save(const short *t, const int s0_val, const unsigned short *f, short *w)
-{
-	enum { W_N = EVAL_FLAT_TABLE_N };
-	const short *c10 = t;
-	const short *s0 = t + W_N;
-	const short *x = t + 2 * W_N;
-	int sum = s0_val;
-	sum += (w[4] = c10[f[4]]) + (w[5] = c10[f[5]]) + (w[6] = c10[f[6]]) + (w[7] = c10[f[7]]);
-	sum += (w[8] = s0[f[8]]) + (w[9] = s0[f[9]]) + (w[10] = s0[f[10]]) + (w[11] = s0[f[11]]);
-	sum += (w[48] = x[f[48]]) + (w[49] = x[f[49]]) + (w[50] = x[f[50]]) + (w[51] = x[f[51]]);
-	sum += (w[52] = x[W_N + f[52]]) + (w[53] = x[W_N + f[53]]) + (w[54] = x[W_N + f[54]]) + (w[55] = x[W_N + f[55]]);
-	sum += (w[56] = x[2 * W_N + f[56]]) + (w[57] = x[2 * W_N + f[57]]) + (w[58] = x[2 * W_N + f[58]]) + (w[59] = x[2 * W_N + f[59]]);
-	sum += (w[60] = x[3 * W_N + f[60]]) + (w[61] = x[3 * W_N + f[61]]) + (w[62] = x[3 * W_N + f[62]]) + (w[63] = x[3 * W_N + f[63]]);
-	sum += (w[46] = x[4 * W_N + f[46]]) + (w[47] = x[4 * W_N + f[47]]);
-	sum += (w[38] = x[5 * W_N + f[38]]) + (w[39] = x[5 * W_N + f[39]]) + (w[40] = x[5 * W_N + f[40]]) + (w[41] = x[5 * W_N + f[41]]);
-	sum += (w[42] = x[5 * W_N + f[42]]) + (w[43] = x[5 * W_N + f[43]]) + (w[44] = x[5 * W_N + f[44]]) + (w[45] = x[5 * W_N + f[45]]);
-	sum += (w[16] = x[6 * W_N + f[16]]) + (w[17] = x[6 * W_N + f[17]]) + (w[18] = x[6 * W_N + f[18]]) + (w[19] = x[6 * W_N + f[19]]);
-	sum += (w[28] = x[7 * W_N + f[28]]) + (w[29] = x[7 * W_N + f[29]]);
-	sum += (w[20] = x[8 * W_N + f[20]]) + (w[21] = x[8 * W_N + f[21]]) + (w[22] = x[8 * W_N + f[22]]) + (w[23] = x[8 * W_N + f[23]]);
-	sum += (w[24] = x[9 * W_N + f[24]]) + (w[25] = x[9 * W_N + f[25]]) + (w[26] = x[9 * W_N + f[26]]) + (w[27] = x[9 * W_N + f[27]]);
-	sum += (w[12] = x[10 * W_N + f[12]]) + (w[13] = x[10 * W_N + f[13]]) + (w[14] = x[10 * W_N + f[14]]) + (w[15] = x[10 * W_N + f[15]]);
-	sum += (w[0] = x[11 * W_N + f[0]]) + (w[1] = x[11 * W_N + f[1]]) + (w[2] = x[11 * W_N + f[2]]) + (w[3] = x[11 * W_N + f[3]]);
-	sum += (w[34] = x[11 * W_N + f[34]]) + (w[35] = x[11 * W_N + f[35]]) + (w[36] = x[11 * W_N + f[36]]) + (w[37] = x[11 * W_N + f[37]]);
-	sum += (w[30] = x[12 * W_N + f[30]]) + (w[31] = x[12 * W_N + f[31]]) + (w[32] = x[12 * W_N + f[32]]) + (w[33] = x[12 * W_N + f[33]]);
-	return sum;
-}
-
-static inline unsigned long long eval_changed_mask(const int x, unsigned long long flipped, const unsigned short *f_child, const unsigned short *f_parent)
-{
-#if defined(__AVX512F__) && defined(__AVX512BW__)
-	(void) x; (void) flipped;
-	const unsigned long long lo = (unsigned long long) (unsigned int) _mm512_cmpneq_epi16_mask(
-		_mm512_loadu_si512((const void *) f_child), _mm512_loadu_si512((const void *) f_parent));
-	const unsigned long long hi = (unsigned long long) (unsigned int) _mm512_cmpneq_epi16_mask(
-		_mm512_loadu_si512((const void *) (f_child + 32)), _mm512_loadu_si512((const void *) (f_parent + 32)));
-	return lo | (hi << 32);
-#else
-	(void) f_child; (void) f_parent;
-	unsigned long long mask = EVAL_SQ_SLOT_MASK[x];
-	int sq;
-	foreach_bit (sq, flipped) mask |= EVAL_SQ_SLOT_MASK[sq];
-	return mask;
-#endif
-}
-
-static inline int accumlate_eval_delta(const short *t, int sum, const unsigned short *f, const short *parent_w, unsigned long long mask)
-{
-	int i;
-	foreach_bit (i, mask) sum += t[EVAL_SLOT_OFFSET[i] + f[i]] - parent_w[i];
-	return sum;
+	return (a0 + a1) + (a2 + a3);
 }
 
 static int accumlate_eval(int ply, Eval *eval)
@@ -299,11 +237,6 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 #if EVAL_SLOTS > 48
 	const short *const flat_t = EVAL_FLAT_PLY[leaf_ply];
 	const int flat_s0 = EVAL_FLAT_S0[leaf_ply];
-	const unsigned short *const parent_f = search->eval.feature.us;
-	alignas(64) short parent_w[64];
-	int parent_sum = 0;
-	unsigned long long leaf1_mask = 0;
-	int lin_state = 0;	// 0: first leaf, 1: leaf1 saved in parent_w/parent_sum, 2: parent ready
 #endif
 
 	const bool fast_nn = NN && NNUE_PLY_ON[leaf_ply] && !NNUE_STATS_ON;
@@ -317,10 +250,8 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 	const bool nnue_pre = fast_nn && (NNUE_PLY_PRE[leaf_ply] != 0);
 	const int *const tilt_nn = NNUE_PLY_TILT[leaf_ply];
 	int best_raw = INT_MAX;
-#if EVAL_SLOTS > 48
-	NnueSiblingCache nn_cache;
-	nn_cache.state = 0;
-#endif
+	Eval opp_parent;
+	bool opp_ready = false;
 
 	x = NOMOVE;
 	do {
@@ -344,37 +275,7 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 		if (eval_leaf_hook) { Board child; board_next(&board0.board, x, &child); eval_leaf_hook(&child); }
 #endif
 #if EVAL_SLOTS > 48
-		unsigned long long cmask = 0;
-		if (lin_state == 2) {
-			cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
-			score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, cmask);
-		} else if (lin_state == 0) {
-			if (moves) {
-				parent_sum = accumlate_eval_flat_save(flat_t, flat_s0, Ev.feature.us, parent_w);
-				cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
-				leaf1_mask = cmask;
-				score = parent_sum;
-				lin_state = 1;
-			} else {
-				score = accumlate_eval_flat(flat_t, flat_s0, Ev.feature.us);
-			}
-		} else if (!moves) {
-			cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
-			score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, leaf1_mask | cmask);
-		} else {
-			int psum = parent_sum;
-			unsigned long long pm = leaf1_mask;
-			int i;
-			foreach_bit (i, pm) {
-				const short pw = flat_t[EVAL_SLOT_OFFSET[i] + parent_f[i]];
-				psum += pw - parent_w[i];
-				parent_w[i] = pw;
-			}
-			parent_sum = psum;
-			lin_state = 2;
-			cmask = eval_changed_mask(x, flipped, Ev.feature.us, parent_f);
-			score = accumlate_eval_delta(flat_t, parent_sum, Ev.feature.us, parent_w, cmask);
-		}
+		score = accumlate_eval_flat(flat_t, flat_s0, Ev.feature.us);
 #else
 		score = accumlate_eval(leaf_ply, &Ev);
 #endif
@@ -388,13 +289,33 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 				continue;
 			}
 			if (raw >= raw_nnue_lo && raw <= raw_nnue_hi) {
-#if EVAL_SLOTS > 48
-				const int r = PARITY
-					? nnue_residual_sibling_even(leaf_ply, &Ev, &search->eval, cmask, moves != 0, &nn_cache)
-					: nnue_residual_sibling_odd(leaf_ply, &Ev, &search->eval, cmask, moves != 0, &nn_cache);
+				int r;
+				if (PARITY) {
+					r = nnue_residual_u(leaf_ply, Ev.feature.us);
+				} else if (opp_ready) {
+					Eval opp_leaf;
+#if (defined(hasSSE2) || defined(__ARM_NEON)) && !defined(ANDROID)
+					eval_update_sse_parity(x, flipped, &opp_leaf, &opp_parent, 1);
 #else
-				const int r = nnue_residual(&Ev, leaf_empties);
+					opp_parent.n_empties = 1;
+					eval_update_leaf(x, flipped, &opp_leaf, &opp_parent);
 #endif
+					r = nnue_residual_u(leaf_ply, opp_leaf.feature.us);
+				} else if (moves) {
+					opp_parent.feature = search->eval.feature;
+					eval_pass(&opp_parent);
+					opp_ready = true;
+					Eval opp_leaf;
+#if (defined(hasSSE2) || defined(__ARM_NEON)) && !defined(ANDROID)
+					eval_update_sse_parity(x, flipped, &opp_leaf, &opp_parent, 1);
+#else
+					opp_parent.n_empties = 1;
+					eval_update_leaf(x, flipped, &opp_leaf, &opp_parent);
+#endif
+					r = nnue_residual_u(leaf_ply, opp_leaf.feature.us);
+				} else {
+					r = nnue_residual(&Ev, leaf_empties);
+				}
 				score = nnue_pre ? eval_tilt_apply_table(tilt_nn, raw + r) : (eval_tilt_apply_table(tilt_T, raw) + r);
 			} else {
 				score = eval_tilt_apply_table(tilt_T, raw);

@@ -37,17 +37,8 @@ void nnue_close(void);
 void nnue_refresh(void);
 /** Residual (1/128 disc) from the features of a leaf and its number of empties; 0 at a ply without a network */
 int nnue_residual(const struct Eval *leaf, const int leaf_empties);
-/** Sibling-cached residual evaluation for search_eval_1_t (stack cache: set state = 0 before the child loop) */
-typedef struct NnueSiblingCache {
-	alignas(64) unsigned char rows[64][64];
-	alignas(64) short acc[64];
-	unsigned long long leaf1_mask;
-	int state;
-} NnueSiblingCache;
-int nnue_residual_sibling_even(const int leaf_ply, const struct Eval *leaf, const struct Eval *parent,
-	const unsigned long long cmask, const bool has_more, NnueSiblingCache *cache);
-int nnue_residual_sibling_odd(const int leaf_ply, const struct Eval *leaf, const struct Eval *parent,
-	const unsigned long long cmask, const bool has_more, NnueSiblingCache *cache);
+/** Residual from player-view feature indices u[64] directly (no parity check or copy) */
+int nnue_residual_u(const int leaf_ply, const unsigned short *u);
 /** The same value by the reference without SIMD (for checks) */
 int nnue_residual_ref(const struct Eval *leaf, const int leaf_empties);
 /** For checks: the inputs u[64], and the output before its rounding (1/8192 disc; 0 at a ply without a network) */
