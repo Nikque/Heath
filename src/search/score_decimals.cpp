@@ -72,19 +72,25 @@ static bool score_decimals(const Result *result, int *value)
 	const int n_empties = board_count_empties(&board);
 	if (result->depth < 1 || result->depth >= n_empties || result->pv.n_moves < 1) return false;
 	if (result->bound[result->move].lower != result->score || result->bound[result->move].upper != result->score) return false;
+	Board line[GAME_SIZE];	// the positions of the line, the depth left and the side of each
+	int left[GAME_SIZE], side[GAME_SIZE], n = 0;
 	int depth = result->depth, sign = 1;
-	for (int i = 0; i < result->pv.n_moves && depth > 0; ++i) {
+	line[0] = board; left[0] = depth; side[0] = sign;
+	for (int i = 0; i < result->pv.n_moves && depth > 0 && n + 1 < GAME_SIZE; ++i) {
 		const int x = result->pv.move[i];
 		if (x == PASS) { next.player = board.opponent; next.opponent = board.player; }
 		else if (x < 0 || x >= PASS || !(get_moves(board.player, board.opponent) & x_to_bit(x))) return false;
 		else { board_next(&board, x, &next); --depth; }
 		board = next;
 		sign = -sign;
+		++n; line[n] = board; left[n] = depth; side[n] = sign;
 	}
-	if (depth > SCORE_DECIMALS_MAX_PLIES) return false;
-	const int centre = sign * result->score;
-	const int v = sign * score_decimals_search(&board, depth, (centre - 1) * 128, (centre + 1) * 128, centre);
-	if ((v >= 0 ? (v + 64) / 128 : (v - 64) / 128) != result->score) return false;
-	*value = v;
-	return true;
+	// from the end of the line; when its leaf does not give the score (the last moves came from another search of the
+	// hash table), from 2, 4... plies above
+	for (int i = n, tries = 0; i >= 0 && left[i] <= SCORE_DECIMALS_MAX_PLIES && tries < 4; i -= 2, ++tries) {
+		const int centre = side[i] * result->score;
+		const int v = side[i] * score_decimals_search(line + i, left[i], (centre - 1) * 128, (centre + 1) * 128, centre);
+		if ((v >= 0 ? (v + 64) / 128 : (v - 64) / 128) == result->score) { *value = v; return true; }
+	}
+	return false;
 }

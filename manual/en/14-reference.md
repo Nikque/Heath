@@ -213,6 +213,7 @@ These are normally left unchanged. For their meaning, see the built-in help (`-h
 | `pc-file` | a file, `auto`, `off` | `auto` | Probcut: file of the coefficients. `auto`: the name of the evaluation data with `.mpc` added (since v4.5.5-heath.24) |
 | `nnue`, `nnue-lo` | a file, `off` | the name of the evaluation data with `.nn` and `.nnlo` added | The small neural networks (NNUE) that correct the evaluation: `nnue` with 7 to 24 empties, `nnue-lo` with 25 to 42 empties (since v4.5.5-heath.24) |
 | `nnue-lazy` | an integer, 0 or more | 5 | The NNUE is used only when the evaluation is within this number of discs of the search window. 0: not used (since v4.5.5-heath.24) |
+| `score-decimals` | `on` / `off` | `off` | The lines of a search (`hint`, `-solve` and others) show the score of a midgame search with two decimals. A score whose decimals cannot be determined and a score searched to the end stay whole. The results of the searches do not change (since v4.5.5-heath.25) |
 | `pc-end` | `x` or `e:x,...` | 0.85 | Probcut: factor of the margins of the searches to the end, for all empties or by empties |
 | `pc-gate` | `on` / `off` | `on` | Probcut: shallow searches chosen by the evaluation |
 | `pc-dev-root` | `on` / `off` | `on` | Probcut: the later moves of the root are off the principal variation |
