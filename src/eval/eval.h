@@ -99,6 +99,9 @@ enum { EVAL_FLAT_TABLES = 15, EVAL_FLAT_TABLE_N = 59049, EVAL_FLAT_N = EVAL_FLAT
 extern short *EVAL_FLAT;
 extern const short *EVAL_FLAT_PLY[61];
 extern short EVAL_FLAT_S0[61];
+#if EVAL_SLOTS > 48
+extern unsigned long long EVAL_SQ_SLOT_MASK[64];
+#endif
 
 #if EVAL_MOBILITY
 extern short EVAL_MOBILITY_WEIGHT[61][64];	// for each ply: side to move [0..31], opponent [32..63]

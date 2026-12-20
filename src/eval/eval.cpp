@@ -1046,6 +1046,9 @@ convert_end:
 short *EVAL_FLAT;
 const short *EVAL_FLAT_PLY[61];
 short EVAL_FLAT_S0[61];
+#if EVAL_SLOTS > 48
+unsigned long long EVAL_SQ_SLOT_MASK[64];
+#endif
 
 #if EVAL_SLOTS == 48
 /**
@@ -1226,6 +1229,13 @@ static void eval_load(const char* file, const bool any_model)
 		EVAL_FLAT_PLY[ply] = EVAL_FLAT + (size_t) idx * EVAL_FLAT_N;
 		EVAL_FLAT_S0[ply] = flat_s0[idx];
 	}
+#if EVAL_SLOTS > 48
+	for (int sq = 0; sq < 64; ++sq) {
+		unsigned long long m = 0;
+		for (int s = 0; s < 64; ++s) if (EVAL_FEATURE[sq].us[s]) m |= 1ULL << s;
+		EVAL_SQ_SLOT_MASK[sq] = m;
+	}
+#endif
 
 #if EVAL_MOBILITY
 	if (header.format == 2) eval_file_check_2(f, file, &header, crc, EVAL_N_2PLY * 2, w, header.mobility ? EVAL_MOBILITY_WEIGHT : nullptr);
