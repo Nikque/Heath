@@ -79,6 +79,7 @@ This version makes `book deviate` and the other book commands compare midgame sc
 - The 64-slot ZIP is about 42 MB larger than that of the previous version. The search also takes about 113 MB more memory.
 - Searching to the same depth takes longer than with the previous version. In the midgame at level 18, the time was about 1.2 times as long with `wEdax-x86-64-v4.exe`, 1.4 with `-v3`, 1.6 with `wEdax-x86-64.exe`, 1.4 with `wEdax-x86-sse.exe`, and 3.3 with `wEdax-x86.exe` (for CPUs without SSE2). Exact solves take about the same time, except with `wEdax-x86.exe` (about 1.3 times as long).
 - The five Windows x64 and x86 executables and the three DLLs are PGO builds.
+- The two Android executables and the two Android libraries are built without PGO.
 
 **Not checked**: the playing strength of this version, the effect on a real book grown with it, the speed on Android and ARM devices.
 
