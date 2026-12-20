@@ -8,7 +8,8 @@ Usage: python package-release.py path/to/edax-4.5.5-heath.N-64.zip --slots 64|48
 --eval: the eval.dat put in the ZIP as bin/data/eval.dat (default: bin/data/eval.dat of the repository, the
 one of eval2, refused). It must hold the weights of the model of --slots, checked as Edax reads them
 (eval_model below). Its companions, the files of the same name with .tilt, .nn, .nnlo and .mpc, are needed next to it
-and go to bin/data/ with it (check_companions below); they are not in the repository.
+with --slots 64 and go to bin/data/ with it (check_companions below); they are not in the repository. The programs of 48
+slots do not read them: --slots 48 leaves them out, and stops when they are next to the eval.dat of the profile runs.
 --artifacts DIR: directory containing the unmerged release-* artifacts from one workflow run for this build
 (wEdax-arm64.exe, Linux, macOS, Android). The default is release-artifacts/ next to this script.
 --pgo DIR: directory containing the Windows x64 and x86 programs built with PGO (tools/port/build-release.cmd:
@@ -117,6 +118,7 @@ def eval_model(data: bytes, name: str) -> str:
 COMPANIONS = {"tilt": b"EDXTILT1", "nn": b"HEATHNN1", "nnlo": b"HEATHNN1", "mpc": b"heath-mpc "}
 # where the files made for one set of weights hold its FNV (8 bytes)
 COMPANION_WEIGHTS = {"tilt": 8, "nn": 40, "nnlo": 40}
+COMPANION_FILES = tuple(f"bin/data/eval.dat.{kind}" for kind in COMPANIONS)
 
 
 def check_companions(eval_file):
@@ -277,7 +279,7 @@ def check_pgo_build(pgo, names, eval_sha256, slots=None, companions=None):
             raise SystemExit(f"{path.name} のプロファイルは、ZIP に入れる eval.dat と違う eval.dat で取ったものです")
         for kind, digest in (companions or {}).items():
             if line.get(kind, "").lower() != digest:
-                raise SystemExit(f"{path.name} のプロファイルは、ZIP に入れる eval.dat.{kind} と違うファイルで取ったものです")
+                raise SystemExit(f"{path.name} のプロファイルは、ZIP に入れる eval.dat.{kind}（ないときは -）と違うファイルで取ったものです")
         if slots is not None and line.get("slots") != slots:
             raise SystemExit(f"{path.name} は {line.get('slots')} 枠のビルドで、--slots {slots} と違います")
         machine, signatures = pe_build(data, str(path))
@@ -400,13 +402,15 @@ def main() -> None:
         raise SystemExit(f"{eval_file} holds {held}, not those of the {slots} slots of the binaries")
     print(f"bin/data/eval.dat: {eval_file}, weights of the {model}-slot model, SHA-256 {sha256(eval_data).hexdigest()}")
 
-    companions = check_companions(eval_file)
+    companions = check_companions(eval_file) if slots == "64" else {}
     data_files = {"bin/data/eval.dat": eval_data, **{f"bin/data/eval.dat.{kind}": data for kind, data in companions.items()}}
     for name, data in data_files.items():
         print(f"{name}: {len(data)} bytes, SHA-256 {sha256(data).hexdigest()}")
 
     names = [name for name in (*OTHER_FILES, *MANUAL_FILES, *BINARIES, *LIBRARIES)
              if not (without_macos and name in MACOS_FILES)]
+    if slots != "64":
+        names = [name for name in names if name not in COMPANION_FILES]
     for name in (*OTHER_FILES, *MANUAL_FILES, *BINARIES, *LIBRARIES):
         if name not in names:
             print(f"left out: {name}")
@@ -419,7 +423,7 @@ def main() -> None:
         raise SystemExit("missing files: " + ", ".join(missing))
 
     pgo_commit = check_pgo_build(pgo, names, sha256(eval_data).hexdigest(), slots,
-                                 {kind: sha256(data).hexdigest() for kind, data in companions.items()})
+                                 {kind: sha256(companions[kind]).hexdigest() if kind in companions else "-" for kind in COMPANIONS})
     check_windows_programs(sources, names)
     check_build_source(artifacts, names, pgo_commit)
     output.parent.mkdir(parents=True, exist_ok=True)

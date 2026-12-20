@@ -86,7 +86,7 @@ Options options = {
 	.sort_eval_shift = {1, 0, 0}, .sort_min_depth = 7,
 	.split_probe = true,
 	.pc_r = 1.0, .pc_slope = 1.3, .pc_slope_limit = 12, .pc_slope_min = 0, .pc_end = {0.0}, .pc_dev_d0 = 2, .pc_dev_k = 0.04, .pc_dev_fmin = 0.75, .pc_dev_root = true,
-	.pc_mob = {{2.219, -0.184, -0.350}}, .pc_gate = true, .pc_tt = false, .pc_r_set = false, .pc_slope_set = false, .pc_tt_set = false, .pc_nn = false, .pc_r_nn = 1.0, .pc_r_x = 1.0,
+	.pc_mob = {{2.219, -0.184, -0.350}}, .pc_gate = true, .pc_r_set = false, .pc_slope_set = false, .pc_tt_set = false, .pc_tt = false, .pc_nn = false, .pc_r_nn = 1.0, .pc_r_x = 1.0,
 	.pc_file = NULL, .pc_ul = {0.0, 0.0, 0.0, 0.0}, .pc_static_z = 0.0, .pc_static_maxsel = 2,
 	.lmr = 0,
 	.lazy = LAZY_AUTO, .lazy_min = 16, // (lazy auto: the default of Heath)
