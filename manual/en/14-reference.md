@@ -165,6 +165,7 @@ The "built-in value" is the value used when nothing is given.
 | `book-save-interval` | 0 to 525600 (minutes) | 60 | 360 | Saving by time while the book is grown |
 | `book-deviate-save-rounds` | 0 to 1000000 | 1 | 1 | Saving by rounds, for the `book deviate` family |
 | `book-merge-auto-save` | `on` / `off` | `on` | `on` | The `.mrg` file after `book merge` |
+| `book-leaf-parity` | `on` / `off` | `on` | `on` | Compare the scores of midgame leaves of the book after a correction of 1 disc by the parity of the search depth (since v4.5.5-heath.24. [Chapter 7](07-book-learning.md)) |
 | `book-store-auto-save` | `on` / `off` | `on` | | The `.store` file after `book store` and `book learn` |
 | `book-expand-tasks` | 1 to the number of logical CPUs, `auto` | 1 | `auto` | The number of positions expanded at the same time |
 | `book-store-tasks` | 1 to the number of logical CPUs, `auto` | `auto` | `auto` | The number of games learned at the same time |

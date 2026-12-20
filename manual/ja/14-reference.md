@@ -159,6 +159,7 @@
 | `book-save-interval` | 0〜525600（分） | 60 | 360 | 育てている途中の、時間ごとの保存 |
 | `book-deviate-save-rounds` | 0〜1000000 | 1 | 1 | `book deviate` 系列の、周ごとの保存 |
 | `book-merge-auto-save` | `on`／`off` | `on` | `on` | `book merge` の後の `.mrg` |
+| `book-leaf-parity` | `on`／`off` | `on` | `on` | book の中盤の Leaf の評価値を、読みの深さの偶奇に合わせて 1 石直してから比べる（v4.5.5-heath.24 から。[7章](07-book-learning.md)） |
 | `book-store-auto-save` | `on`／`off` | `on` | | `book store`・`book learn` の後の `.store` |
 | `book-expand-tasks` | 1〜論理 CPU の数、`auto` | 1 | `auto` | 同時に広げる局面の数 |
 | `book-store-tasks` | 1〜論理 CPU の数、`auto` | `auto` | `auto` | 同時に学習する棋譜の数 |

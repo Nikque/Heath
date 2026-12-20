@@ -441,7 +441,7 @@ static int tb_value(Book *book, Position *p)
 		if (rnd(20) == 0) ++s; // (an odd value)
 		p->leaf.move = (unsigned char) leaf[rnd((unsigned) n_leaf)];
 		p->leaf.score = tb_score(s);
-		if (p->leaf.score > best) best = p->leaf.score;
+		if (position_leaf_value(p) > best) best = position_leaf_value(p);
 	}
 	if (best == -SCORE_INF) best = 0;
 	if (rnd(25) == 0) best += rnd(2) ? 1 : -1; // (a value not negamaxed again)

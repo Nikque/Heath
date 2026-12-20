@@ -270,6 +270,19 @@ An example with `book deviate2 5 5`:
 
 **book deviate3 X Y**: the same conditions as `book deviate2`, but the leaves of exactly solved positions are expanded too.
 
+### Correcting the scores of midgame leaves: book-leaf-parity
+
+A midgame search scores its position about 1 disc too low for the side to move when its depth is even, and about 1 disc too high when its depth is odd.
+
+- The score of a leaf comes from a search of the position itself. The score of a link is the negated score of the next position. Two searches of the same depth were therefore about 2 discs apart, and a leaf looked worse than it is.
+- `book-leaf-parity = on` (the default, since v4.5.5-heath.24) adds 1 disc to the score of a leaf searched to an even depth, and removes 1 disc after an odd depth, whenever the scores are compared: the selections of `book deviate` and the other commands, negamax, the scores displayed, and the choice of a move from the book.
+- Leaves searched to the end of the game (selectively or exactly) are not corrected. At level 18, these are the leaves with 27 empty squares or fewer.
+- The book keeps the leaf scores exactly as the searches returned them. Changing the setting does not change the leaves in the book file.
+
+After changing the setting, or after opening a book made with v4.5.5-heath.23 or earlier, run `book negamax` once: it brings the scores of the positions and links into line. `book deviate` and its family start with a negamax, so they can be run as they are.
+
+`book-leaf-parity = off` compares the scores as v4.5.5-heath.23 and earlier did.
+
 ### Which one to use, and choosing the numbers
 
 - **`book deviate2` is generally recommended.** Its range is defined by the total of both sides' mistakes, so the lines that actually occur in games are expanded evenly.

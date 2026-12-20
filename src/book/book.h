@@ -82,6 +82,7 @@ enum {
 	BOOK_FILE_UNOPENED = 2     /**< it could not be opened (held by another program...): no save replaces it */
 };
 
+int position_leaf_value(const struct Position*);
 void book_init(Book*);
 void book_free(Book*);
 

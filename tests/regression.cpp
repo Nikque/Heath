@@ -839,6 +839,22 @@ Board pb=b;if(e.n_empties&1){pb.player=b.opponent;pb.opponent=b.player;}for(int 
    for(const PositionName *p=NOM_POSITION;p->name;++p)for(const PositionName *q=NOM_POSITION;q<p;++q)same+=board_equal(&p->board,&q->board);
    printf("GAMEIO opening lines that are not legal: %d, boards of two names: %d (0 expected)\n",bad,same);ok=ok&&!bad&&!same;}
   if(!ok)return 2;}
+ else if(!strcmp(t,"leafparity")){ /* book-leaf-parity: 1 disc by the parity of the depth of a midgame leaf, nothing for the other leaves */
+  static const struct{int level,empties,move,score,on;}c[]={{18,40,0,10,11},{18,28,0,10,11},{18,27,0,10,10},{18,20,0,10,10},{17,40,0,10,9},{17,28,0,10,9},{17,27,0,10,10},
+   {2,50,0,-3,-2},{1,50,0,-3,-4},{0,50,0,-3,-3},{21,31,0,0,-1},{21,30,0,0,0},{18,40,0,64,64},{17,40,0,-64,-64},{18,40,PASS,10,10},{18,40,NOMOVE,10,10},{18,40,NOMOVE,-SCORE_INF,-SCORE_INF}};
+  init_engine(1);int ok=1;
+  for(int i=0;i<(int)(sizeof c/sizeof *c);++i){Position p;position_init(&p);p.board.player=~0ULL<<c[i].empties;p.board.opponent=0;p.level=(unsigned char)c[i].level;
+   p.leaf.move=(unsigned char)c[i].move;p.leaf.score=(signed char)c[i].score;
+   options.book_leaf_parity=true;const int on=position_leaf_value(&p);options.book_leaf_parity=false;const int off=position_leaf_value(&p);options.book_leaf_parity=true;
+   printf("LEAFPARITY level %d, %d empties, move %d, score %d: %d (%d expected), off %d\n",c[i].level,c[i].empties,c[i].move,c[i].score,on,c[i].on,off);ok=ok&&on==c[i].on&&off==c[i].score;}
+  int bad=0;
+  for(int level=0;level<=60;++level)for(int e=1;e<=60;++e)for(int s=-63;s<=63;++s){Position p;position_init(&p);p.board.player=~0ULL<<e;p.board.opponent=0;p.level=(unsigned char)level;
+   Link l;l.move=0;l.score=(signed char)s;position_leaf_from_link(&p,&l);bad+=position_leaf_value(&p)!=s;}
+  printf("LEAFPARITY leaves from links with another value: %d (0 expected)\n",bad);ok=ok&&!bad;
+  /* a book of an earlier version, its scores not negamaxed again: the move of its only leaf is found */
+  Book b;memset(&b,0,sizeof b);book_init(&b);Position p;position_init(&p);Board x;Move m;board_init(&x);p.board=x;p.level=17;p.leaf.move=(unsigned char)first_bit(board_get_moves(&x));p.leaf.score=3;p.score.value=3;
+  position_unique(&p);if(book_add(&b,&p)<=0)return 2;const bool found=book_get_random_move(&b,&x,&m,0);
+  printf("LEAFPARITY move of a book not negamaxed again: found=%d, score %d (2 expected)\n",found&&m.x!=NOMOVE,m.score);ok=ok&&found&&m.x!=NOMOVE&&m.score==2;book_free(&b);if(!ok)return 2;}
  else if(!strcmp(t,"optionsdump")){ /* the settings shown by options_dump: the book depth and the book form, each once and as set, for every pair */
   const int depth[2]={0,20},form[3]={0,1,2};int ok=1;
   for(int i=0;i<2;++i)for(int j=0;j<3;++j){options.book_depth=depth[i];options.book_format=form[j];

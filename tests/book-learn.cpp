@@ -244,7 +244,7 @@ static bool ref_extendable(const Position *p)
 	const Link *l;
 
 	if (p->leaf.move == NOMOVE) return false;
-	foreach_link(l, p) if (l->score > p->leaf.score) return false;
+	foreach_link(l, p) if (l->score > position_leaf_value(p)) return false;
 	return true;
 }
 
@@ -887,7 +887,7 @@ static void exhaust_case(const Book *seed, const Board *start, const char *what)
 		foreach_position(p, a, bp) {
 			const unsigned long long moves = board_get_moves(&p->board);
 			const Link *l;
-			int best = p->leaf.score;
+			int best = position_leaf_value(p);
 
 			unsigned int j = (unsigned int) ((p->board.player * 0x9E3779B97F4A7C15ULL ^ p->board.opponent * 0xC2B2AE3D27D4EB4FULL) >> 40) & (REF_SET_SIZE - 1);
 

@@ -299,6 +299,19 @@ Book learn: the first 120 lines of learn.txt (118 games) were learned by a run t
 
 **book deviate3 X Y**：条件は `book deviate2` と同じで、完全読みの局面の Leaf も広げます。
 
+### 中盤の Leaf の評価値の直し：book-leaf-parity
+
+中盤の探索の評価値は、読みの深さが偶数なら手番の側に約 1 石低く、奇数なら約 1 石高く出ます。
+
+- Leaf の評価値はその局面を読んだ値、Link の評価値は先の局面を読んだ値の符号を逆にしたものです。そのため、同じ深さで読んだ 2 つは約 2 石ずれ、Leaf が実際より悪く見えていました。
+- `book-leaf-parity = on`（初期値。v4.5.5-heath.24 から）は、Leaf の評価値を比べるときに、深さが偶数なら 1 石足し、奇数なら 1 石引きます。`book deviate` などの選択、negamax、評価値の表示、book からの手の選択が対象です。
+- 終局まで読んだ Leaf（選択的な終局までの読みと完全読み）は直しません。level 18 なら、空き 27 以下の Leaf です。
+- book に保存される Leaf の評価値は、探索の結果のままです。設定を変えても、book のファイルの Leaf は変わりません。
+
+設定を変えたとき、または v4.5.5-heath.23 までに作った book を開いたときは、`book negamax` を 1 度実行すると、局面と Link の評価値が新しい数え方にそろいます。`book deviate` の仲間は、始めに negamax を行うので、そのまま実行できます。
+
+`book-leaf-parity = off` にすると、v4.5.5-heath.23 までと同じ比べ方になります。
+
 ### どれを使うか・数の決め方
 
 - **ふつうは `book deviate2`** をおすすめします。「両方の側の間違いの合計」で範囲を決めるので、対局で実際に現れる変化を、偏りなく広げられます。

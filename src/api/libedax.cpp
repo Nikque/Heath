@@ -398,7 +398,7 @@ static void lib_position_set(LibedaxPosition *dst, const Position *p, const Book
 
 	dst->board[0].player = p->board.player;
 	dst->board[0].opponent = p->board.opponent;
-	dst->leaf.score = p->leaf.score;
+	dst->leaf.score = position_leaf_value(p); // (as the score of the position and the move list)
 	dst->leaf.move = p->leaf.move;
 
 	dst->flag = 0;

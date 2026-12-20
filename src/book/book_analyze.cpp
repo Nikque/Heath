@@ -1099,7 +1099,8 @@ static int ba_walk_deviate(BaWork *w, const int which, Position *root, const uns
 					if (child && ba_visit_get(&w->visit, ci) != child_mark && !ba_push(q, child, ci, i, l->move, depth + 1, 0)) return -1;
 				}
 			}
-			if (v - p->leaf.score <= deviation && lo <= p->leaf.score && p->leaf.score <= up && !ba_todo_add(&w->todo, p, idx, which, i)) return -1;
+			const int leaf_value = position_leaf_value(p);
+			if (v - leaf_value <= deviation && lo <= leaf_value && leaf_value <= up && !ba_todo_add(&w->todo, p, idx, which, i)) return -1;
 		}
 		start = end;
 		if (!w->todo.keep && start >= 65536) { // (the walked positions are not needed: the queue keeps the next ply only)
@@ -1137,7 +1138,8 @@ static int ba_deviate_rec(BaWork *w, const int which, const long long item, cons
 				}
 			}
 		}
-		if (v - p->leaf.score <= player_deviation && lower <= p->leaf.score && p->leaf.score <= upper && !ba_todo_add(&w->todo, p, idx, which, item)) return -1;
+		const int leaf_value = position_leaf_value(p);
+		if (v - leaf_value <= player_deviation && lower <= leaf_value && leaf_value <= upper && !ba_todo_add(&w->todo, p, idx, which, item)) return -1;
 	}
 	return 0;
 }
@@ -1232,7 +1234,7 @@ static int ba_walk_total(BaWork *w, const int which, Position *root, const unsig
 				}
 			}
 			if (mode == BA_DEVIATE2 && position_is_solved(p)) continue;
-			move_error = v - p->leaf.score;
+			move_error = v - position_leaf_value(p);
 			if (p->leaf.move != NOMOVE && 0 <= move_error && move_error <= move_loss && L + move_error <= total_loss) {
 				if (!ba_todo_add(&w->todo, p, idx, which, item)) return -1;
 				if (L + move_error < w->leaf_min) w->leaf_min = L + move_error;
@@ -1372,7 +1374,7 @@ static int ba_stage_total(BaWork *w, Position *root, const unsigned int root_idx
 				}
 			}
 			if (prm->base == BA_DEVIATE2 && position_is_solved(p)) continue;
-			e = v - p->leaf.score;
+			e = v - position_leaf_value(p);
 			if (p->leaf.move != NOMOVE && 0 <= e && L + e <= limit) {
 				if (!ba_list_push(&found, L + e)) goto stop;
 				if (L + e < best) { // the first stage that is not complete, and how far to walk for its leaves
@@ -2441,7 +2443,7 @@ static bool ba_stage_up(BaWork *w, Position *root, BaStageInfo *s)
 	const Book *book = w->book;
 	const unsigned long long cond = ba_cond_stage(prm);
 	const bool total = ba_stage_total_ok(prm), walkable = ba_walkable(book, root), bound = prm->base != BA_DEVIATE && walkable;
-	const int v = root->score.value, e_leaf = v - root->leaf.score;
+	const int v = root->score.value, e_leaf = v - position_leaf_value(root);
 	int b[BA_MAX_STAGES], k;
 	unsigned int exact = 0;
 	bool found = board_is_game_over(&root->board) || position_is_solved(root);
@@ -2907,9 +2909,9 @@ static int ba_missing(BaJob *job, const BaParams *prm)
 		if (best) {
 			ba_print("@line id=%d moves=%s leaf=%s value=%d empties=%d\n", job->id, line, leaf, sign * p->score.value, board_count_empties(&board));
 		} else if (prm->base == BA_DEVIATE) {
-			ba_print("@line id=%d moves=%s leaf=%s value=%d empties=%d\n", job->id, line, leaf, sign * p->leaf.score, board_count_empties(&board));
+			ba_print("@line id=%d moves=%s leaf=%s value=%d empties=%d\n", job->id, line, leaf, sign * position_leaf_value(p), board_count_empties(&board));
 		} else {
-			ba_print("@line id=%d moves=%s leaf=%s value=%d empties=%d loss=%d\n", job->id, line, leaf, sign * p->leaf.score, board_count_empties(&board), it->loss + p->score.value - p->leaf.score);
+			ba_print("@line id=%d moves=%s leaf=%s value=%d empties=%d loss=%d\n", job->id, line, leaf, sign * position_leaf_value(p), board_count_empties(&board), it->loss + p->score.value - position_leaf_value(p));
 		}
 		++shown;
 	}
@@ -3805,7 +3807,7 @@ static int ba_negamax_values(BaWork *w, Position *root, const unsigned int root_
 			stack[n].p = next;
 			stack[n].idx = next_idx;
 			stack[n].link = 0;
-			stack[n].best = next->leaf.score > -SCORE_INF ? next->leaf.score : -SCORE_INF;
+			stack[n].best = next->leaf.score > -SCORE_INF ? position_leaf_value(next) : -SCORE_INF;
 			stack[n].group = ba_red_group(next);
 			++n;
 			next = NULL;
@@ -3994,7 +3996,7 @@ static void* ba_red_negamax_run(void *v)
 		const unsigned int idx = t->cur[k];
 		const Position *p = ba_position(t->w, idx);
 		const int n = ba_children(t->w, p, child, ci);
-		int best = p->leaf.score > -SCORE_INF ? p->leaf.score : -SCORE_INF, i;
+		int best = p->leaf.score > -SCORE_INF ? position_leaf_value(p) : -SCORE_INF, i;
 		for (i = 0; i < n; ++i) {
 			if (child[i]) { // (a link without child is not counted)
 				const int cv = t->val[ci[i]];

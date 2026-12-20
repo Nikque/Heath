@@ -562,6 +562,51 @@ static void position_init(Position *position)
 }
 
 /**
+ * @brief What the score of the leaf of a position needs to be compared with other scores of the book (-book-leaf-parity).
+ *
+ * A midgame search of even depth scores its position too low for the side to move, one of odd depth too high: by 0.6 to 1.3
+ * discs at level 18, about 0.8 to 1.7 at levels 1 to 24 (score of 400 to 2,000 book positions at 29 to 48 empties + that of the position
+ * after the best move, half of it). The leaf of a position and the negated leaf of the next one then differ by twice as much,
+ * and a leaf looked worse than the links. One disc is the integer that is never too much. A search to the end (selective or
+ * not) has no such error. The leaf keeps the score of its search, in memory and in the files.
+ *
+ * @param position Position.
+ * @return 1, 0 or -1 disc.
+ */
+static int position_leaf_shift(const Position *position)
+{
+	if (!options.book_leaf_parity || position->leaf.move >= PASS || position->level > 60) return 0; // (no leaf move, or a pass: not measured)
+	const int n_empties = board_count_empties(&position->board);
+	const int depth = LEVEL[position->level][n_empties].depth;
+	if (depth < 1 || depth >= n_empties) return 0;
+	return (depth & 1) ? -1 : 1;
+}
+
+/** @return the score of the leaf of a position, as the walks of the book read it (-SCORE_INF: no leaf). */
+int position_leaf_value(const Position *position)
+{
+	if (position->leaf.score <= -SCORE_INF) return position->leaf.score;
+	const int v = position->leaf.score + position_leaf_shift(position);
+	return v < SCORE_MIN ? SCORE_MIN : v > SCORE_MAX ? SCORE_MAX : v;
+}
+
+/** A leaf from a link: its score is stored so that position_leaf_value() gives the score of the link. */
+static void position_leaf_from_link(Position *position, const Link *link)
+{
+	position->leaf = *link;
+	if (link->score > -SCORE_INF) {
+		const int v = link->score - position_leaf_shift(position);
+		position->leaf.score = (signed char) (v < SCORE_MIN ? SCORE_MIN : v > SCORE_MAX ? SCORE_MAX : v);
+	}
+}
+
+/** @return the shift of the score bounds of a midgame leaf: that of Edax, or none when position_leaf_value() has it. */
+static int position_bounds_bias(const int search_depth, const int n_empties)
+{
+	return options.book_leaf_parity ? 0 : (search_depth & 1) - (n_empties & 1);
+}
+
+/**
  * @brief Merge a position with another one.
  *
  * A position is merged if its level is > to the destination position; or == and
@@ -591,7 +636,7 @@ static void position_merge(Position *dest, const Position *src)
 	}
 	// start from the leaf score (as position_search() does), not from -SCORE_INF:
 	// positions that negamax cannot reach from the root would keep +/-127 values
-	if (dest->leaf.move != NOMOVE && dest->leaf.score > dest->score.value) dest->score.value = dest->leaf.score;
+	if (dest->leaf.move != NOMOVE && position_leaf_value(dest) > dest->score.value) dest->score.value = position_leaf_value(dest);
 }
 
 /**
@@ -1344,7 +1389,7 @@ static int position_get_moves(const Position *position, const Board *board, Move
 			x = symetry(position->leaf.move, s);
 			if (A1 <= x && x <= PASS && move < end) {
 				board_get_move_flip(board, x, move);
-				move->score = position->leaf.score;
+				move->score = position_leaf_value(position);
 				previous = previous->next = move;
 				++move;
 			}
@@ -1439,11 +1484,14 @@ static void position_get_random_move(const Position *position, const Board *boar
 	int i, n;
 
 	position_get_moves(position, board, &movelist);
+	// the score of a book saved by an earlier version is not of position_leaf_value() before a negamax: not above the best move
+	const Move *first = movelist_first(&movelist);
+	const int best_score = (position_leaf_shift(position) != 0 && first) ? MIN(position->score.value, first->score) : position->score.value;
 
 	// only the legal moves are chosen: a damaged book may hold a move that cannot be played on this board
 	n = 0;
 	foreach_best_move(m, movelist) {
-		if (position->score.value > m->score + margin) break;
+		if (best_score > m->score + margin) break;
 		if (board_check_move(board, m)) ++n;
 	}
 
@@ -1696,8 +1744,8 @@ static int position_search_with(Position *position, Search *search)
 
 		position->leaf.score = search->result->score;
 		position->leaf.move = search->result->move;
-		if (position->leaf.score > position->score.value) {
-			position->score.value = position->leaf.score;
+		if (position_leaf_value(position) > position->score.value) {
+			position->score.value = position_leaf_value(position);
 		}
 		r |= LEAF_SEARCHED;
 	}
@@ -1810,7 +1858,7 @@ static int position_negamax(Position *position, Book *book)
 		GameStats stat = {0,0,0,0};
 		const int n_empties = board_count_empties(&position->board);
 		const int search_depth = LEVEL[position->level][n_empties].depth;
-		const int bias = (search_depth & 1) - (n_empties & 1);
+		const int bias = position_bounds_bias(search_depth, n_empties);
 
 		position_set_done(position, book);
 
@@ -1820,7 +1868,7 @@ static int position_negamax(Position *position, Book *book)
 		position->score.value = position->score.lower = position->score.upper = -SCORE_INF;
 
 		if (position->leaf.score > -SCORE_INF) {
-			position->score.value = position->leaf.score;
+			position->score.value = position_leaf_value(position);
 			// is solving
 			if (search_depth == n_empties && LEVEL[position->level][n_empties].selectivity == NO_SELECTIVITY) {
 				position->score.lower = position->score.upper = position->score.value;
@@ -1959,7 +2007,7 @@ static bool position_negamax_compute(Position *position, Book *book, Position **
 	GameStats stat = {0,0,0,0};
 	const int n_empties = board_count_empties(&position->board);
 	const int search_depth = LEVEL[position->level][n_empties].depth;
-	const int bias = (search_depth & 1) - (n_empties & 1);
+	const int bias = position_bounds_bias(search_depth, n_empties);
 	Link *l = position_links(position);
 	int i;
 
@@ -1969,7 +2017,7 @@ static bool position_negamax_compute(Position *position, Book *book, Position **
 	position->score.value = position->score.lower = position->score.upper = -SCORE_INF;
 
 	if (position->leaf.score > -SCORE_INF) {
-		position->score.value = position->leaf.score;
+		position->score.value = position_leaf_value(position);
 		if (search_depth == n_empties && LEVEL[position->level][n_empties].selectivity == NO_SELECTIVITY) {
 			position->score.lower = position->score.upper = position->score.value;
 			if (position->leaf.score > 0) ++stat.n_wins;
@@ -2262,18 +2310,18 @@ static bool enhance_selects(const Position *position, const Book *book)
 	if (position->leaf.score > -SCORE_INF) {
 		const int n_empties = board_count_empties(&position->board);
 		const int search_depth = LEVEL[position->level][n_empties].depth;
-		const int bias = (search_depth & 1) - (n_empties & 1);
+		const int bias = position_bounds_bias(search_depth, n_empties);
 		int lower, upper;
 		// is solving
 		if (search_depth == n_empties && LEVEL[position->level][n_empties].selectivity == NO_SELECTIVITY) {
-			lower = upper = position->leaf.score;
+			lower = upper = position_leaf_value(position);
 		// is pre-solving
 		} else if (search_depth == n_empties) {
-			lower = position->leaf.score - book->options.endcut_error;
-			upper = position->leaf.score + book->options.endcut_error;
+			lower = position_leaf_value(position) - book->options.endcut_error;
+			upper = position_leaf_value(position) + book->options.endcut_error;
 		} else { // midgame
-			lower = position->leaf.score - book->options.midgame_error - bias;
-			upper = position->leaf.score + book->options.midgame_error - bias;
+			lower = position_leaf_value(position) - book->options.midgame_error - bias;
+			upper = position_leaf_value(position) + book->options.midgame_error - bias;
 		}
 
 		return lower >= position->score.lower || upper >= position->score.upper;
@@ -2595,7 +2643,7 @@ static bool position_remove_missing_links(Position *position, Book *book, bool a
 		}
 		board_next(&position->board, x, &target);
 		if (!book_probe(book, &target) && (!allow_symmetry || !book_has_symmetric_position(book, &target))) {
-			if (l[i].score > position->leaf.score) position->leaf = l[i];
+			if (l[i].score > position_leaf_value(position)) position_leaf_from_link(position, l + i);
 		} else {
 			kept[n++] = l[i];
 		}
@@ -2692,7 +2740,8 @@ static bool leaf_recalc_bottom(const Book *book, const Position *p)
  */
 static inline bool deviate_leaf_selected(const Position *p, const int player_deviation, const int lower, const int upper)
 {
-	const bool close = p->score.value - p->leaf.score <= player_deviation && lower <= p->leaf.score && p->leaf.score <= upper;
+	const int leaf_value = position_leaf_value(p);
+	const bool close = p->score.value - leaf_value <= player_deviation && lower <= leaf_value && leaf_value <= upper;
 
 	if (leaf_recalc_mode != LEAF_RECALC_OFF) return leaf_recalc_wanted(p) && (leaf_recalc_mode == LEAF_RECALC_WALKED || close);
 	return close;
@@ -2712,7 +2761,7 @@ static inline bool deviate_leaf_selected(const Position *p, const int player_dev
  */
 static inline bool deviate_total_leaf_selected(const Position *p, const int move_loss, const int total_loss, const int loss)
 {
-	const int move_error = p->score.value - p->leaf.score;
+	const int move_error = p->score.value - position_leaf_value(p);
 	const bool close = 0 <= move_error && move_error <= move_loss && loss + move_error <= total_loss;
 
 	if (leaf_recalc_mode != LEAF_RECALC_OFF) return leaf_recalc_wanted(p) && (leaf_recalc_mode == LEAF_RECALC_WALKED || close);
@@ -5301,7 +5350,7 @@ static void book_link_tasks(Book *book, const bool exact)
 				if (hint && hint->level == p->level && hint->leaf.move != NOMOVE && !position_has_link(p, hint->leaf.move)) {
 					// the source book already searched this position with a subset of these links
 					p->leaf = hint->leaf;
-					if (p->leaf.score > p->score.value) p->score.value = p->leaf.score;
+					if (position_leaf_value(p) > p->score.value) p->score.value = position_leaf_value(p);
 					book->need_saving = true;
 				} else if (leaf_search_needed(p->n_link, n_moves, p->score.value == -SCORE_INF)) {
 					position_search(p, book);
@@ -6145,7 +6194,7 @@ static void book_expand_apply(ExpandShared *s, Position *parent, Position *child
 		if (added == LINK_FAILED || (r & LEAF_NOT_LINKED)) book->failed = true; // no memory: the leaf is kept (its position is added below)
 		else if (r & LEAF_SEARCHED) {
 			q->leaf = parent->leaf;
-			if (q->leaf.score > q->score.value) q->score.value = q->leaf.score;
+			if (position_leaf_value(q) > q->score.value) q->score.value = position_leaf_value(q);
 		}
 	}
 	book->need_saving = true;
@@ -8905,8 +8954,8 @@ static int position_search_planned(Position *position, Book *book)
 
 		if (job && job->done) {
 			position->leaf = job->leaf;
-			if (position->leaf.score > position->score.value) {
-				position->score.value = position->leaf.score;
+			if (position_leaf_value(position) > position->score.value) {
+				position->score.value = position_leaf_value(position);
 			}
 			++plan->n_used;
 			r |= LEAF_SEARCHED;
@@ -9559,7 +9608,7 @@ static bool position_leaf_better(const Position *p, const Book *book)
 	if (p->n_link == 0 || p->leaf.move == NOMOVE) return false;
 	if (board_count_empties(&p->board) < book->options.n_empties || board_is_game_over(&p->board)) return false;
 	foreach_link(l, p) if (l->score > best) best = l->score;
-	return p->leaf.score > best;
+	return position_leaf_value(p) > best;
 }
 
 /**
@@ -10460,7 +10509,7 @@ static bool learn_selected(const Position *p, const int kind)
 
 	if (p->leaf.move == NOMOVE) return false;
 	if (kind == LEARN_NO_LINK) return p->n_link == 0;
-	foreach_link(l, p) if (l->score > p->leaf.score) return false;
+	foreach_link(l, p) if (l->score > position_leaf_value(p)) return false;
 	return true;
 }
 
