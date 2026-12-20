@@ -155,18 +155,53 @@ static int accumlate_eval(int ply, Eval *eval)
 /**
  * @brief Mobility part of the evaluation (when the evaluation file has mobility weights).
  *
- * @param ply	60 - n_empties
+ * @param mob_w	EVAL_MOBILITY_WEIGHT[ply]
  * @param P	the side to move
  * @param O	the opponent
  * @return weights of the numbers of legal moves of both sides (x 128).
  */
-static inline int mobility_eval(int ply, const unsigned long long P, const unsigned long long O)
+static inline int mobility_eval_ptr(const short *mob_w, const unsigned long long P, const unsigned long long O)
 {
 	int p, o;
+#ifdef __AVX512F__
+	const __m512i PP = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set1_epi64x((long long) P)), _mm256_set1_epi64x((long long) O), 1);
+	const __m512i OO = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_set1_epi64x((long long) O)), _mm256_set1_epi64x((long long) P), 1);
+	const __m512i shift1 = _mm512_set_epi64(7, 9, 8, 1, 7, 9, 8, 1);
+	const __m512i shift2 = _mm512_set_epi64(14, 18, 16, 2, 14, 18, 16, 2);
+	const __m512i mask = _mm512_set_epi64(
+		0x007E7E7E7E7E7E00LL, 0x007E7E7E7E7E7E00LL, 0x00FFFFFFFFFFFF00LL, 0x7E7E7E7E7E7E7E7ELL,
+		0x007E7E7E7E7E7E00LL, 0x007E7E7E7E7E7E00LL, 0x00FFFFFFFFFFFF00LL, 0x7E7E7E7E7E7E7E7ELL);
+	const __m512i mOO = _mm512_and_si512(OO, mask);
+	__m512i fl = _mm512_and_si512(mOO, _mm512_sllv_epi64(PP, shift1));
+	__m512i fr = _mm512_and_si512(mOO, _mm512_srlv_epi64(PP, shift1));
+	fl = _mm512_ternarylogic_epi64(fl, mOO, _mm512_sllv_epi64(fl, shift1), 0xF8);
+	fr = _mm512_ternarylogic_epi64(fr, mOO, _mm512_srlv_epi64(fr, shift1), 0xF8);
+	const __m512i pl = _mm512_and_si512(mOO, _mm512_sllv_epi64(mOO, shift1));
+	const __m512i pr = _mm512_srlv_epi64(pl, shift1);
+	fl = _mm512_ternarylogic_epi64(fl, pl, _mm512_sllv_epi64(fl, shift2), 0xF8);
+	fr = _mm512_ternarylogic_epi64(fr, pr, _mm512_srlv_epi64(fr, shift2), 0xF8);
+	fl = _mm512_ternarylogic_epi64(fl, pl, _mm512_sllv_epi64(fl, shift2), 0xF8);
+	fr = _mm512_ternarylogic_epi64(fr, pr, _mm512_srlv_epi64(fr, shift2), 0xF8);
+	const __m512i MM = _mm512_or_si512(_mm512_sllv_epi64(fl, shift1), _mm512_srlv_epi64(fr, shift1));
+	const __m256i m_lo = _mm512_castsi512_si256(MM);
+	const __m256i m_hi = _mm512_extracti64x4_epi64(MM, 1);
+	const __m128i p2 = _mm_or_si128(_mm256_castsi256_si128(m_lo), _mm256_extracti128_si256(m_lo, 1));
+	const __m128i o2 = _mm_or_si128(_mm256_castsi256_si128(m_hi), _mm256_extracti128_si256(m_hi, 1));
+	const __m128i po = _mm_or_si128(_mm_unpacklo_epi64(p2, o2), _mm_unpackhi_epi64(p2, o2));
+	const unsigned long long empties = ~(P | O);
+	p = bit_count((unsigned long long) _mm_cvtsi128_si64(po) & empties);
+	o = bit_count((unsigned long long) _mm_cvtsi128_si64(_mm_unpackhi_epi64(po, po)) & empties);
+#else
 	EDAX_INLINE_CALLS { p = bit_count(get_moves(P, O)); o = bit_count(get_moves(O, P)); }	// once per leaf: no call
+#endif
 	if (p > 31) p = 31;
 	if (o > 31) o = 31;
-	return EVAL_MOBILITY_WEIGHT[ply][p] + EVAL_MOBILITY_WEIGHT[ply][32 + o];
+	return mob_w[p] + mob_w[32 + o];
+}
+
+static inline int mobility_eval(int ply, const unsigned long long P, const unsigned long long O)
+{
+	return mobility_eval_ptr(EVAL_MOBILITY_WEIGHT[ply], P, O);
 }
 #endif
 
@@ -241,17 +276,6 @@ int search_eval_0_parts(Search *search, int *raw)
  * (C = -nnue-lazy, in discs). Move ordering (move.cpp) keeps NN = false, as in v4.5.5-heath.23.
  * score is the value from the point of view of the side to move at the leaf (1/128 disc), in the same direction as alpha and alphathres (the stage that takes the min).
  */
-#if EVAL_MOBILITY
-static inline int mobility_eval_ptr(const short *mob_w, const unsigned long long P, const unsigned long long O)
-{
-	int p, o;
-	EDAX_INLINE_CALLS { p = bit_count(get_moves(P, O)); o = bit_count(get_moves(O, P)); }	// once per leaf: no call
-	if (p > 31) p = 31;
-	if (o > 31) o = 31;
-	return mob_w[p] + mob_w[32 + o];
-}
-#endif
-
 template <int PARITY, bool NN>
 static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha, const int beta, unsigned long long moves)
 {
