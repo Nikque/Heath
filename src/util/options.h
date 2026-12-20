@@ -143,7 +143,7 @@ typedef struct {
 	char *nnue_lo_file;                   /**< second network (for plies such as 24 to 35; NULL: environment variable HEATH_NNUE_LO_FILE, else <eval file>.nnlo if nnue_lazy > 0; off: do not read) */
 	char *nnue_tilt_file;                 /**< second table (for s + r, the same form as .tilt; NULL: environment variable HEATH_NNUE_TILT_FILE, else <eval file>.tilt.nn if nnue_lazy > 0; off: do not read) */
 	int nnue_lazy;                        /**< gate width C (discs): the network is run only when the linear value of a search leaf is within [alpha - C, beta + C] (default 5; 0 = no network) */
-	int nnue_end;                         /**< 2 = on (default, as in v4.5.5-heath.23), 1 = sel (no network in a tree whose root is a search to the end at 100% selectivity), 0 = off (no network in a tree whose root search has depth >= empties) */
+	int nnue_end;                         /**< 2 = on (default), 1 = sel (no network in a tree whose root is a search to the end at 100% selectivity), 0 = off (no network in a tree whose root search has depth >= empties) */
 	bool nnue_stats;                      /**< print at exit the numbers of leaves, of leaves through the gate and of leaves where the network ran (for one-thread comparisons, default off; the tree is unchanged) */
 	int nnue_pre;                         /**< 2 = auto (the mode in the header of the network, default), 1 = on (add all networks before the table), 0 = off (add all networks after the table) */
 	// root iteration options: only with a time (not with -l); 0 = off, the same nodes as v4.5.5-heath.23

@@ -28,7 +28,7 @@ The error by the parity of the search depth:
 
 The evaluation and the NNUE:
 
-- The mean error of the NNUE for moves 18 to 35 was within ±0.03 discs at every move, on positions not used to set its constants. For moves 36 to 53, it was within ±0.06 discs.
+- On positions not used to set the constants, the mean difference from the reference scores was within ±0.03 discs for every number of empties from 25 to 42, and within ±0.06 discs from 7 to 24.
 - The scores of 2,016 positions were the same for all 8 symmetries of the board.
 - On 100 positions not used to fit `eval.dat.mpc` (73% selectivity), the mean error of selective searches to the end of the game went from -0.34 to -0.22 discs, with 1.84 times as many nodes.
 - Raising `nnue-lazy` from 5 to 10 changed the mean score of 2,000 positions by +0.02 discs, and took about 1.19 times as long for the same depth. The default stays at 5.
@@ -38,7 +38,7 @@ Builds and tests (Windows, 64 slots):
 - The 92 regression cases (`regression`, `book-learn`, `book-analyze`) had 0 failures, with builds without PGO.
 - The five executables gave the same node counts: 20,635,266 on 32 midgame positions at level 16, 33,791,557 at level 18, and 88,844,139 on the exact solves of fforum-20-39. There were 0 wrong moves or scores on fforum-20-39.
 - The NNUE code of each instruction set was compared with the reference code (`-nnue-selftest 20000`): 0 differences in all five executables.
-- Without the four files, and with the `eval.dat` of v4.5.5-heath.23, the node counts were the same as in the previous version (32,343,122 in the midgame at level 16, 90,641,591 on fforum-20-39; both builds without PGO).
+- Without the four files, and with the `eval.dat` of v4.5.5-heath.23, the node counts were the same as with the released v4.5.5-heath.23 (`wEdax-x86-64-v4.exe`; 24,979,334 in the midgame at level 16, 94,129,565 on fforum-20-39).
 - The three DLLs had 0 failures in the 292 API checks. They also read `eval.dat` and its four files from a folder with a Japanese name.
 
 Speed (the released v4.5.5-heath.23 against the PGO builds of this version; one thread, 5 runs each in turn, on a Windows PC with other programs running):
@@ -52,8 +52,25 @@ Speed (the released v4.5.5-heath.23 against the PGO builds of this version; one 
 | `wEdax-x86.exe` | 3.44 → 11.36 s (3.30 times) | 3.06 → 3.84 s (1.26 times) |
 
 - The times are the medians of 5 runs. The ratios of single runs vary, for example from 1.13 to 1.51 with `-v3`.
+- They were measured with an earlier build of this version that differs only in help texts and comments.
+- In the midgame at level 18, heath.23 searched 45,473,602 nodes and this version 33,791,557. Fewer nodes are needed for the same depth, but `-v4` searches 0.60 times as many nodes per second, so it takes longer.
+- In the midgame at level 18 (`-h 21`, one thread, `-v4`), heath.23 used 182 MB of memory and this version 298 MB (millions of bytes).
 
-Not checked: the playing strength of this version, the effect on a real book grown with it, the speed on Android and ARM devices, and the Linux and macOS builds.
+Games against v4.5.5-heath.23:
+
+- `wEdax-x86-64-v4.exe` of the released v4.5.5-heath.23 played that of this version. Each used the evaluation data of its own ZIP, at level 16 with one thread, `-h 22` and no book.
+- The openings were 1,536 positions after 10 moves, each played twice with the colors exchanged. The mean of one game was +1.62 discs for this version, with a standard error of 0.07 (computed on pairs of games). Pairs won, drawn and lost: 1,010, 246 and 280.
+- No games with equal time were played against heath.23.
+
+When some of the four files are missing (checked with `wEdax-x86-64-v4.exe`):
+
+| Files in place | Result |
+|---|---|
+| `eval.dat` only | Runs with no warning |
+| All but `eval.dat.tilt` | Runs without the NNUE, with a warning |
+| `eval.dat` of heath.23 and the four files of this version | Does not start |
+
+Not checked: the strength against heath.23 with equal time, the effect on a real book grown with this version, whether the Android and ARM programs run correctly on devices and their speed, and the programs on macOS.
 
 ## v4.5.5-heath.23
 

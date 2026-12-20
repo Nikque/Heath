@@ -205,7 +205,7 @@
 | `pc-r` | 小数 | 1（NNUE を使うときは 0.95） | probcut：幅の倍率 |
 | `pc-tt` | `on`／`off` | `off`（NNUE を使うときは `on`） | probcut：ハッシュ表だけで結果が決まる浅い読みを省く（v4.5.5-heath.24 から） |
 | `pc-file` | ファイル、`auto`、`off` | `auto` | probcut：係数のファイル。`auto` は、評価データの名前に `.mpc` を足したファイル（v4.5.5-heath.24 から） |
-| `nnue`・`nnue-lo` | ファイル、`off` | 評価データの名前に `.nn`・`.nnlo` を足したファイル | 評価値を直す小さなニューラルネットワーク（NNUE）。36〜53 手目と 18〜35 手目（v4.5.5-heath.24 から） |
+| `nnue`・`nnue-lo` | ファイル、`off` | 評価データの名前に `.nn`・`.nnlo` を足したファイル | 評価値を直す小さなニューラルネットワーク（NNUE）。`nnue` は空き 7〜24、`nnue-lo` は空き 25〜42（v4.5.5-heath.24 から） |
 | `nnue-lazy` | 0 以上の整数 | 5 | 評価値が探索の範囲からこの石数以内のときだけ NNUE を使う。0 は使わない（v4.5.5-heath.24 から） |
 | `pc-end` | `x` か `e:x,...` | 0.85 | probcut：最後まで読む読みの幅の倍率。全部の空きで 1 つか、空きの数ごと |
 | `pc-gate` | `on`／`off` | `on` | probcut：浅い読みをするかを評価値で選ぶ |
@@ -218,8 +218,8 @@
 |---|---|---|
 | `.dat`（`book.dat`） | book | [6.6](06-book-basics.md) |
 | `.dat`（`eval.dat`） | 評価データ | [1.3](01-introduction.md) |
-| `eval.dat.tilt` | 評価値を石差の目盛りに読み替える表（Heath の 64 枠の版、v4.5.5-heath.24 から）。ないと、読み替えずに使う | [1.3](01-introduction.md) |
-| `eval.dat.nn`・`eval.dat.nnlo` | 評価値を直す NNUE。36〜53 手目と 18〜35 手目（同上）。ないと、NNUE なしで動く | [1.3](01-introduction.md) |
+| `eval.dat.tilt` | 評価値を石差の目盛りに読み替える表（Heath の 64 枠の版、v4.5.5-heath.24 から）。ないと、読み替えずに使い、NNUE も使わない | [1.3](01-introduction.md) |
+| `eval.dat.nn`・`eval.dat.nnlo` | 評価値を直す NNUE。空き 7〜24 と空き 25〜42（同上）。ないと、NNUE なしで動く | [1.3](01-introduction.md) |
 | `eval.dat.mpc` | probcut の係数（同上）。ないと、組み込みの係数を使う | [1.3](01-introduction.md) |
 | `book.dat.store`・`.gam`・`.dev`・`.dev2`・`.dev3`・`.enh`・`.fill`・`.fill2`・`.play`・`.leaf`〜`.leaf4`・`.lexp`・`.mrg`・`.err`・`.dep` | book のコマンドが自分で保存した book（中身は book のファイル） | [6.6](06-book-basics.md) |
 | `book.dat.tmp.番号` | 保存の途中の一時ファイル（残っていたら、消してよい） | [13.3](13-troubleshooting.md) |

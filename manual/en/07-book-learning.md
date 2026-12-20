@@ -272,9 +272,9 @@ An example with `book deviate2 5 5`:
 
 ### Correcting the scores of midgame leaves: book-leaf-parity
 
-A midgame search scores its position about 1 disc too low for the side to move when its depth is even, and about 1 disc too high when its depth is odd.
+On average, a midgame search scores its position about 1 disc too low for the side to move when its depth is even, and about 1 disc too high when its depth is odd.
 
-- The score of a leaf comes from a search of the position itself. The score of a link is the negated score of the next position. Two searches of the same depth were therefore about 2 discs apart, and a leaf looked worse than it is.
+- The score of a leaf comes from a search of the position itself. The score of a link is the negated score of the next position. Two searches of the same depth are therefore about 1.5 to 2.5 discs apart (levels 17 and 18, 29 to 48 empties). Compared with a link, a leaf looks too low when the depth is even, and too high when it is odd.
 - `book-leaf-parity = on` (the default, since v4.5.5-heath.24) adds 1 disc to the score of a leaf searched to an even depth, and removes 1 disc after an odd depth, whenever the scores are compared: the selections of `book deviate` and the other commands, negamax, the scores displayed, and the choice of a move from the book.
 - Leaves searched to the end of the game (selectively or exactly) are not corrected. At level 18, these are the leaves with 27 empty squares or fewer.
 - The book keeps the leaf scores exactly as the searches returned them. Changing the setting does not change the leaves in the book file.

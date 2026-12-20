@@ -567,7 +567,7 @@ static void position_init(Position *position)
  * A midgame search of even depth scores its position too low for the side to move, one of odd depth too high: by 0.6 to 1.3
  * discs at level 18, about 0.8 to 1.7 at levels 1 to 24 (score of 400 to 2,000 book positions at 29 to 48 empties + that of the position
  * after the best move, half of it). The leaf of a position and the negated leaf of the next one then differ by twice as much,
- * and a leaf looked worse than the links. One disc is the integer that is never too much. A search to the end (selective or
+ * and a leaf looks worse than the links (even depth) or better (odd depth). One disc is the integer that is never too much. A search to the end (selective or
  * not) has no such error. The leaf keeps the score of its search, in memory and in the files.
  *
  * @param position Position.

@@ -342,7 +342,7 @@ With the setting `book-leaf-recalculate-rounds = n` (since v4.5.5-nikque.13), th
 
 ### Example steps after replacing eval.dat
 
-The same applies when you change to a version with other evaluation data, such as v4.5.5-heath.24. That version also changed the scale of the scores (from move 12 to move 32, scores near 0 become up to 33% larger). In a book that still holds scores of earlier versions, the numbers given to `book deviate` then mean something slightly different.
+The same applies when you change to a version with other evaluation data, such as v4.5.5-heath.24. That version also changed the scale of the scores (scores near 0 become about 1.3 times as large with 28 to 48 empties, and about 1.04 to 1.11 times with 7 to 27 empties). In a book that still holds scores of earlier versions, the numbers given to `book deviate` then mean something slightly different.
 
 1. Back up the book file.
 2. Start Edax with the new `eval.dat` (`-eval-file`, or replace the file).
