@@ -298,6 +298,7 @@ int search_eval_0(Search *search)
 #if EVAL_MOBILITY
 	if (EVAL_HAS_MOBILITY) score += mobility_eval(60 - search->eval.n_empties, search->board.player, search->board.opponent);
 #endif
+	score = eval_tilt_apply(60 - search->eval.n_empties, score);	// tilt table of the ply, if any (eval.h)
 
 	if (score > 0) score += 64;	else score -= 64;
 	score /= 128;
@@ -306,6 +307,23 @@ int search_eval_0(Search *search)
 	if (score > SCORE_MAX - 1) score = SCORE_MAX - 1;
 
 	return score;
+}
+
+/**
+ * @brief The evaluation of search_eval_0 before the rounding, for checks (-tilt-check).
+ *
+ * @param search Position to evaluate.
+ * @param raw The sum of the weights (1/128 disc), before the tilt table.
+ * @return The value after the tilt table (1/128 disc); the same as raw without a table at this ply.
+ */
+int search_eval_0_parts(Search *search, int *raw)
+{
+	int score = accumlate_eval(60 - search->eval.n_empties, &search->eval);
+#if EVAL_MOBILITY
+	if (EVAL_HAS_MOBILITY) score += mobility_eval(60 - search->eval.n_empties, search->board.player, search->board.opponent);
+#endif
+	*raw = score;
+	return eval_tilt_apply(60 - search->eval.n_empties, score);
 }
 
 /**
@@ -357,6 +375,7 @@ int search_eval_1(Search *search, int alpha, int beta, unsigned long long moves)
 #if EVAL_MOBILITY
 			if (EVAL_HAS_MOBILITY) score += mobility_eval(60 - search->eval.n_empties + 1, search->board.opponent ^ flipped, search->board.player ^ (flipped | x_to_bit(x)));
 #endif
+			score = eval_tilt_apply(60 - search->eval.n_empties + 1, score);	// tilt table of the ply, if any: monotone, so the minimum and alphathres keep their meaning
 
 			if (score < bestscore)
 				bestscore = score;

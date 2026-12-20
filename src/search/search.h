@@ -219,6 +219,7 @@ int search_solve_0(const Search*);
 int NWS_endgame(Search*, const int);
 
 int search_eval_0(Search*);
+int search_eval_0_parts(Search*, int*);
 int lmr_reduction(const Search*, const int, const int, const bool);
 int search_eval_1(Search*, int, int, unsigned long long);
 #ifdef EVAL_LEAF_HOOK

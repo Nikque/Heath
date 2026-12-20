@@ -138,6 +138,7 @@ void options_usage(void)
 		"  -split-probe <on/off>         split the searches of probcut between threads (on).\n"
 		"  -pc-r <x>                     probcut: factor of the margins (1).\n"
 		"  -pc-end <x|e:x,...>           probcut: factor of the searches to the end, by empties (0.85).\n"
+		"  -pc-slope <a[,limit[,min]]>   probcut: slope of the searches to the end against their probes (1.3,12).\n"
 		"  -pc-dev-root <on/off>         probcut: the later moves of the root are off the principal variation (on).\n"
 		"  -pc-gate <on/off>             probcut: shallow searches chosen by the evaluation (on).\n"
 		"  -lmr <0|1|2>                  late move reductions (0: off).\n"
@@ -285,6 +286,33 @@ static void option_choice(const char *option, const char *value, const char *wor
  * @return The number of arguments read (0, 1 or 2).
  */
 /**
+ * @brief Read pc-slope: slope[,limit[,fewest empties]] (slope 1 to 2, limit 1 to 64, empties 0 to 60).
+ * 12/17 主の窓：search-g2 b089faf の読み取りを戻す（分析役の 2 版、利用者が 1.08 を許可）。既定は 1.3・12 のまま。
+ */
+static void option_pc_slope(const char *option, const char *value)
+{
+	double a = 1.0;
+	int limit = 64, low = 0, used = 0;
+	bool ok = value && sscanf(value, "%lf%n", &a, &used) == 1;
+	const char *p = ok ? value + used : "";
+	if (ok && *p == ',') {
+		ok = sscanf(p, ",%d%n", &limit, &used) == 1;
+		if (ok) p += used;
+		if (ok && *p == ',') {
+			ok = sscanf(p, ",%d%n", &low, &used) == 1;
+			if (ok) p += used;
+		}
+	}
+	if (!ok || *p || !(a >= 1.0 && a <= 2.0) || limit < 1 || limit > 64 || low < 0 || low > 60) {
+		warn("option %s needs slope[,limit[,empties]] (slope 1 to 2, limit 1 to 64, empties 0 to 60); ignored\n", option);
+		return;
+	}
+	options.pc_slope = a;
+	options.pc_slope_limit = limit;
+	options.pc_slope_min = low;
+}
+
+/**
  * @brief Read the factors of pc-end: one factor for all the empties, or empties:factor,... (increasing empties;
  * straight lines between them, the first and the last factor beyond them).
  */
@@ -405,6 +433,7 @@ int options_read(const char *option, const char *value)
 		else if (string_is(option, "split-probe")) option_boolean(option, value, &options.split_probe);
 		else if (string_is(option, "pc-r")) parse_real(value, &options.pc_r);
 		else if (string_is(option, "pc-end")) option_pc_end(option, value, options.pc_end);
+		else if (string_is(option, "pc-slope")) option_pc_slope(option, value);
 		else if (string_is(option, "pc-gate")) option_boolean(option, value, &options.pc_gate);
 		else if (string_is(option, "pc-dev-root")) option_boolean(option, value, &options.pc_dev_root);
 		else if (string_is(option, "lmr")) options.lmr = option_int(option, value, options.lmr);

@@ -488,6 +488,76 @@ static char *EVAL_FILE = NULL;
 /** eval weights */
 Eval_weight (*EVAL_WEIGHT)[EVAL_N_2PLY - 1];	// for 2..53
 
+/** tilt tables (see eval.h) */
+const int *EVAL_TILT[61];
+bool EVAL_HAS_TILT = false;
+static int *EVAL_TILT_DATA = NULL;
+
+static void eval_tilt_close(void)
+{
+	for (int p = 0; p < 61; ++p) EVAL_TILT[p] = nullptr;
+	free(EVAL_TILT_DATA);
+	EVAL_TILT_DATA = NULL;
+	EVAL_HAS_TILT = false;
+}
+
+/**
+ * @brief Load the tilt tables "<file>.tilt" of an evaluation file, if there are any.
+ *
+ * The table file holds the FNV-1a 64 bit hash of the evaluation file it was made for: with another
+ * evaluation file the program stops (a table read with other weights would give wrong scores silently).
+ * No table file: every ply is read as it is.
+ */
+static void eval_tilt_open(const char *file)
+{
+	eval_tilt_close();
+	if (file == NULL) return;
+	const size_t len = strlen(file);
+	char *name = (char *) malloc(len + 6);
+	if (name == NULL) fatal_error("Cannot allocate the name of the tilt tables.\n");
+	memcpy(name, file, len);
+	memcpy(name + len, ".tilt", 6);
+	FILE *f = fopen(name, "rb");
+	if (f == NULL) { free(name); return; }
+
+	struct { char magic[8]; unsigned long long hash; int n_ply, n, step, lo; } h;
+	if (fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "EDXTILT1", 8) != 0
+	 || h.n_ply != 61 || h.n != EVAL_TILT_N || h.step != EVAL_TILT_STEP || h.lo != EVAL_TILT_LO)
+		fatal_error("%s is not a file of tilt tables of this version.\n", name);
+
+	unsigned long long hash = 14695981039346656037ULL;
+	FILE *e = fopen(file, "rb");
+	if (e == NULL) fatal_error("Cannot open %s\n", file);
+	unsigned char *buffer = (unsigned char *) malloc(1 << 20);
+	if (buffer == NULL) fatal_error("Cannot allocate a buffer.\n");
+	for (size_t n; (n = fread(buffer, 1, 1 << 20, e)) > 0; )
+		for (size_t i = 0; i < n; ++i) { hash ^= buffer[i]; hash *= 1099511628211ULL; }
+	free(buffer);
+	fclose(e);
+	if (hash != h.hash) fatal_error("%s was not made for %s (the hash of the evaluation file differs).\n", name, file);
+
+	int flag[61], n_table = 0;
+	EVAL_TILT_DATA = (int *) malloc(sizeof (int) * 61 * EVAL_TILT_N);
+	if (EVAL_TILT_DATA == NULL) fatal_error("Cannot allocate the tilt tables.\n");
+	for (int p = 0; p < 61; ++p) {
+		if (fread(&flag[p], sizeof (int), 1, f) != 1 || (flag[p] != 0 && flag[p] != 1)) fatal_error("Cannot read %s (ply %d)\n", name, p);
+		if (!flag[p]) continue;
+		int *T = EVAL_TILT_DATA + (size_t) p * EVAL_TILT_N;
+		if (fread(T, sizeof (int), EVAL_TILT_N, f) != EVAL_TILT_N) fatal_error("Cannot read %s (ply %d)\n", name, p);
+		for (int i = 0; i < EVAL_TILT_N; ++i) {
+			// within +-64 discs and not decreasing (search_eval_1 needs a monotone reading)
+			if (T[i] < -64 * 128 * 256 || T[i] > 64 * 128 * 256 || (i && T[i] < T[i - 1])) fatal_error("Bad tilt table in %s (ply %d, entry %d)\n", name, p, i);
+		}
+		++n_table;
+	}
+	if (fgetc(f) != EOF) fatal_error("%s is longer than its tables.\n", name);
+	fclose(f);
+	for (int p = 0; p < 61; ++p) EVAL_TILT[p] = flag[p] ? EVAL_TILT_DATA + (size_t) p * EVAL_TILT_N : nullptr;
+	EVAL_HAS_TILT = n_table > 0;
+	info("<Tilt tables of %d plies loaded from %s>\n", n_table, name);
+	free(name);
+}
+
 /** opponent feature */
 static unsigned short *OPPONENT_FEATURE;
 
@@ -1230,6 +1300,7 @@ static void eval_load(const char* file, const bool any_model)
 void eval_open(const char* file)
 {
 	eval_load(file, false);
+	eval_tilt_open(file);
 #ifdef __AVX512F__
 	free(EVAL_WEIGHT);	// the search reads EVAL_FLAT only (eval_load() keeps the interleaved table)
 	EVAL_WEIGHT = NULL;
@@ -1241,6 +1312,7 @@ void eval_open(const char* file)
  */
 void eval_close(void)
 {
+	eval_tilt_close();
 	free(OPPONENT_FEATURE);
 	OPPONENT_FEATURE = NULL;
 #ifdef __AVX512F__

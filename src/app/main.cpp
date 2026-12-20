@@ -111,6 +111,7 @@ int main(int argc, char **argv)
 	char *book_convert_file[2] = {NULL, NULL};
 	char *eval_convert_file[2] = {NULL, NULL};
 	int n_bench = 0;
+	char *tilt_check_file = NULL;
 
 	// options.n_task default to system cpu number
 	options.n_task = get_cpu_number();
@@ -148,6 +149,7 @@ int main(int argc, char **argv)
 		else if (string_is(arg, "solve") && argv[i + 1]) problem_file = argv[++i];
 		else if (string_is(arg, "wtest") && argv[i + 1]) wthor_file = argv[++i];
 		else if (string_is(arg, "bench") && argv[i + 1]) n_bench = atoi(argv[++i]);
+		else if (string_is(arg, "tilt-check") && argv[i + 1]) tilt_check_file = argv[++i];
 		else if (string_is(arg, "book-convert") && argv[i + 1] && argv[i + 2]) { book_convert_file[0] = argv[++i]; book_convert_file[1] = argv[++i]; }
 		else if (string_is(arg, "eval-convert") && argv[i + 1] && argv[i + 2]) { eval_convert_file[0] = argv[++i]; eval_convert_file[1] = argv[++i]; }
 		else if (string_is(arg, "count") && argv[i + 1]) {
@@ -188,6 +190,27 @@ int main(int argc, char **argv)
 	search_global_init();
 
 	bool solve_failed = false;
+	// -tilt-check <file>: a line "<64 squares> <side>" (as the OBF files) by position; prints ply, the sum of the
+	// weights and the value after the tilt table (1/128 disc), and the score of search_eval_0
+	if (tilt_check_file) {
+		Search search;
+		char line[256];
+		FILE *in = fopen(tilt_check_file, "r");
+		if (in == NULL) fatal_error("Cannot open %s\n", tilt_check_file);
+		search_init(&search);
+		while (fgets(line, sizeof line, in)) {
+			Board board;
+			const int player = board_set(&board, line);
+			if (player == EMPTY) continue;
+			search_set_board(&search, &board, player);
+			int raw;
+			const int mapped = search_eval_0_parts(&search, &raw);
+			printf("%d %d %d %d %d\n", 60 - search.eval.n_empties, raw, mapped, search_eval_0(&search), EVAL_TILT[60 - search.eval.n_empties] != nullptr);
+		}
+		fclose(in);
+		search_free(&search);
+
+	} else
 	// solver & tester
 	if (problem_file || wthor_file || n_bench) {
 		Search search;

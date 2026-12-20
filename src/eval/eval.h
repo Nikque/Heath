@@ -105,6 +105,25 @@ extern short EVAL_MOBILITY_WEIGHT[61][64];	// for each ply: side to move [0..31]
 extern bool EVAL_HAS_MOBILITY;	// the evaluation file has mobility weights
 #endif
 
+/**
+ * tilt tables (12/16): for the plies whose weights are those of a density-ratio ("tilt") model written as v = a + s f,
+ * the sum v of the weights (1/128 disc) is read through the table of the ply: e(f), f = (v - a) / s.
+ * EVAL_TILT[ply] == NULL: no table (the sum is used as it is). File "<eval file>.tilt", made by mk_tilt_table.py.
+ * Entry i of a table: e at the sum EVAL_TILT_LO + i * EVAL_TILT_STEP, in 1/(128 * 256) disc; linear between the entries.
+ */
+enum { EVAL_TILT_LO = -32768, EVAL_TILT_STEP = 16, EVAL_TILT_N = 4097 };
+extern const int *EVAL_TILT[61];
+extern bool EVAL_HAS_TILT;
+static inline int eval_tilt_apply(const int ply, const int sum)
+{
+	const int *T = EVAL_TILT[ply];
+	if (T == nullptr) return sum;
+	int u = sum - EVAL_TILT_LO;
+	if (u < 0) u = 0; else if (u > 65535) u = 65535;
+	const int i = u >> 4, r = u & 15;
+	return (T[i] * (16 - r) + T[i + 1] * r + 2048) >> 12;
+}
+
 /* function declaration */
 void eval_open(const char*);
 void eval_close(void);
