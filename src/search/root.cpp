@@ -340,6 +340,7 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 	Eval eval0;
 	Board board0;
 	long long nodes_org = search_count_nodes(search);
+	search->nnue_skip = search_nnue_skip(depth, search->selectivity, search->eval.n_empties); // 12/18 nnend
 	assert(alpha < beta);
 	assert(SCORE_MIN <= alpha && alpha <= SCORE_MAX);
 	assert(SCORE_MIN <= beta && beta <= SCORE_MAX);
@@ -740,6 +741,21 @@ static void lazy_start(Search *search, const int depth, const bool selective, co
  * @param search Search.
  * @return true to go on.
  */
+/**
+ * @brief extfix (12/18): mark an iteration that is of another kind than the last (midgame -> depth = empties).
+ *
+ * @param search Search, with the depth of the iteration to come.
+ * @param last_kind kind of the last value (-1: none; 0: midgame; 1: depth = empties), updated.
+ */
+static void root_mark_kind(Search *search, int *last_kind)
+{
+	const int kind = (search->depth >= search->eval.n_empties) ? 1 : 0;
+	spin_lock(search->result); // (read under this lock by search_check_timeout)
+	search->time.kind_changed = (*last_kind >= 0 && kind != *last_kind);
+	spin_unlock(search->result);
+	*last_kind = kind;
+}
+
 static bool root_continue(Search *search)
 {
 	if (search->stop == RUNNING) search_iteration_timed(search);
@@ -1026,12 +1042,14 @@ void iterative_deepening(Search *search, int alpha, int beta)
 	}
 
 	const int n_helpers = lazy_helpers(search); // (the time of the move is set: one choice for all the iterations)
+	int last_kind = (old_depth > 0) ? (old_depth >= search->eval.n_empties ? 1 : 0) : -1; // extfix: kind of the value the first window is centred on
 
 	// midgame : iterative depth
 	for (search->depth = start; search->depth < end; search->depth += 2) {
 		const int prev_move = search->result->move; // rootsel
 		search->depth_pv_extension = get_pv_extension(search->depth, search->eval.n_empties);
 		lazy_start(search, search->depth, false, n_helpers);
+		root_mark_kind(search, &last_kind); // extfix
 		score = aspiration_search(search, SCORE_MIN, SCORE_MAX/*alpha, beta*/, search->depth, score);	// https://github.com/eukaryo/edax-reversi-AVX-v446mod2
 		if (!root_continue(search)) {
 			lazy_stop(search);
@@ -1046,6 +1064,7 @@ void iterative_deepening(Search *search, int alpha, int beta)
 				if (search->options.verbosity >= 2) info("<rootsel: verify %d@%d%% (%s)>\n", search->depth, selectivity_table[s].percent, why);
 				search->selectivity = s;
 				lazy_start(search, search->depth, true, n_helpers);
+				root_mark_kind(search, &last_kind); // extfix
 				score = aspiration_search(search, SCORE_MIN, SCORE_MAX, search->depth, score);
 				if (!root_continue_verify(search)) {
 					lazy_stop(search);
@@ -1080,6 +1099,7 @@ void iterative_deepening(Search *search, int alpha, int beta)
 		}
 		if (search->selectivity == search->options.selectivity) search_adjust_time(search, true);
 		lazy_start(search, search->depth, true, lazy_selective_helpers(search, n_helpers));
+		root_mark_kind(search, &last_kind); // extfix
 		score = aspiration_search(search, alpha, beta, search->depth, score);
 		if (!root_continue(search)) {
 			lazy_stop(search);

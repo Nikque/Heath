@@ -13,6 +13,7 @@
 #include "util/util.h"
 #include "search/search.h"
 #include "eval/eval_endorder.h"	// 12/18 endorder
+#include "eval/eval_nnue.h"	// 12/18 nnue
 
 #include <string.h>
 #include <ctype.h>
@@ -90,6 +91,7 @@ Options options = {
 	.lmr = 0,
 	.lazy = LAZY_AUTO, .lazy_min = 16, // (lazy auto: the default of Heath)
 	.endorder_file = NULL, .endorder_empties = {7, 14}, .endorder_w = 16384, .endorder_mid = 0, .endorder_probe_stats = false, // 12/18 endorder
+	.nnue_file = NULL, .nnue_lo_file = NULL, .nnue_tilt_file = NULL, .nnue_lazy = 0, .nnue_end = 2, .nnue_stats = false, .nnue_pre = 2, // 12/18 nnue
 	.book_depth = 0, // book depth: auto (the depth of the loaded book)
 	.book_format = 0, // form of the saved book: auto (the form of the loaded file, or of the file a new book replaces)
 	.book_store_tasks = 0, // games learned at the same time: auto
@@ -144,6 +146,13 @@ void options_usage(void)
 		"  -endorder-w <n>               weight of a disc of the table in the move sorting (16384).\n"
 		"  -endorder-mid <n>             searches to the end: sort with the table up to n empties (0: off).\n"
 		"  -endorder-probe-stats <on/off> print the nodes counted by the move sorting (1 thread; off).\n"
+		"  -nnue <file|off>              residual network (none; with -nnue-lazy > 0: <eval file>.nn if it exists).\n"
+		"  -nnue-lo <file|off>           second residual network for its own plies (24-35; none; with -nnue-lazy > 0: <eval file>.nnlo).\n"
+		"  -nnue-tilt <file|off>         second tilt table for the networks whose header asks for it (<eval file>.tilt.nn).\n"
+		"  -nnue-pre <auto/on/off>       add the residual before the tilt table (auto: as the header of the network says).\n"
+		"  -nnue-lazy <C>                run the network at the leaves within C discs of the window (0: never).\n"
+		"  -nnue-end <on/sel/off>        sel: no network in the searches to the end at 100%; off: nor at any selectivity (on).\n"
+		"  -nnue-stats <on/off>          print the counts of the leaves and of the network runs (1 thread; off).\n"
 		"  -pc-r <x>                     probcut: factor of the margins (1).\n"
 		"  -pc-end <x|e:x,...>           probcut: factor of the searches to the end, by empties (0.85).\n"
 		"  -pc-slope <a[,limit[,min]]>   probcut: slope of the searches to the end against their probes (1.3,12).\n"
@@ -468,6 +477,7 @@ int options_read(const char *option, const char *value)
 		else if (string_is(option, "time-ext-max")) parse_real(value, &options.time_ext_max);
 		else if (string_is(option, "time-ext-h")) parse_real(value, &options.time_ext_h);
 		else if (string_is(option, "time-stop-master")) option_boolean(option, value, &options.time_stop_master);
+		else if (string_is(option, "time-ext-samekind")) option_boolean(option, value, &options.time_ext_samekind); // extfix (12/18)
 		else if (string_is(option, "split-probe")) option_boolean(option, value, &options.split_probe);
 		else if (string_is(option, "pc-r")) parse_real(value, &options.pc_r);
 		else if (string_is(option, "pc-end")) option_pc_end(option, value, options.pc_end);
@@ -490,6 +500,25 @@ int options_read(const char *option, const char *value)
 		else if (string_is(option, "endorder-w")) options.endorder_w = option_int(option, value, options.endorder_w);
 		else if (string_is(option, "endorder-mid")) options.endorder_mid = option_int(option, value, options.endorder_mid);
 		else if (string_is(option, "endorder-probe-stats")) { option_boolean(option, value, &options.endorder_probe_stats); if (options.endorder_probe_stats) endorder_stats_at_exit(); }
+		// 12/18 枝 nnue
+		else if (string_is(option, "nnue")) option_string(&options.nnue_file, value);
+		else if (string_is(option, "nnue-lo")) option_string(&options.nnue_lo_file, value);	// 12/18 nnlo
+		else if (string_is(option, "nnue-tilt")) option_string(&options.nnue_tilt_file, value);	// 12/18 nnpre
+		else if (string_is(option, "nnue-pre")) { // 12/18 nnpre: auto / on / off
+			char word[8];
+			parse_word(value, word, sizeof word);
+			if (string_is(word, "auto")) options.nnue_pre = 2;
+			else { bool b = options.nnue_pre == 1; option_boolean(option, value, &b); options.nnue_pre = b ? 1 : 0; }
+			nnue_refresh();
+		}
+		else if (string_is(option, "nnue-lazy")) options.nnue_lazy = option_int(option, value, options.nnue_lazy);
+		else if (string_is(option, "nnue-end")) { // 12/18 nnend: on / sel / off
+			char word[8];
+			parse_word(value, word, sizeof word);
+			if (string_is(word, "sel")) options.nnue_end = 1;
+			else { bool b = options.nnue_end != 0; option_boolean(option, value, &b); options.nnue_end = b ? 2 : 0; }
+		}
+		else if (string_is(option, "nnue-stats")) { option_boolean(option, value, &options.nnue_stats); NNUE_STATS_ON = options.nnue_stats; if (NNUE_STATS_ON) nnue_stats_at_exit(); }
 		// rootsel (12/18 3b)
 		else if (string_is(option, "rs-verify")) options.rs_verify = option_int(option, value, options.rs_verify);
 		else if (string_is(option, "rs-verify2")) options.rs_verify2 = option_int(option, value, options.rs_verify2);
@@ -908,5 +937,8 @@ void options_free(void)
 	free(options.eval_file);
 	free(options.pc_file);
 	free(options.endorder_file);	// 12/18 endorder
+	free(options.nnue_file);	// 12/18 nnue
+	free(options.nnue_lo_file);	// 12/18 nnlo
+	free(options.nnue_tilt_file);	// 12/18 nnpre
 }
 

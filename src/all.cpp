@@ -24,6 +24,7 @@
 
 /* eval & search */
 #include "eval/eval.cpp"
+#include "eval/eval_nnue.cpp"	// 12/18 nnue
 #include "core/hash.cpp"
 #include "search/ybwc.cpp"
 #include "search/search.cpp"

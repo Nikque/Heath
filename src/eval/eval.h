@@ -114,6 +114,15 @@ extern bool EVAL_HAS_MOBILITY;	// the evaluation file has mobility weights
 enum { EVAL_TILT_LO = -32768, EVAL_TILT_STEP = 16, EVAL_TILT_N = 4097 };
 extern const int *EVAL_TILT[61];
 extern bool EVAL_HAS_TILT;
+/** 12/18 nnpre：表を直に渡す形（NNUE の 2 つ目の表にも使う）。T == nullptr なら sum のまま */
+static inline int eval_tilt_apply_table(const int *T, const int sum)
+{
+	if (T == nullptr) return sum;
+	int u = sum - EVAL_TILT_LO;
+	if (u < 0) u = 0; else if (u > 65535) u = 65535;
+	const int i = u >> 4, r = u & 15;
+	return (T[i] * (16 - r) + T[i + 1] * r + 2048) >> 12;
+}
 static inline int eval_tilt_apply(const int ply, const int sum)
 {
 	const int *T = EVAL_TILT[ply];
@@ -140,6 +149,7 @@ typedef struct ProbcutModel {
 	float gate_a[2][61], gate_b[2][61];	/**< [kind][空き]：深い値 ≈ a × 静的評価 + b（門） */
 	float static_sigma[61], static_a[61], static_b[61];	/**< 終盤の静的カット：最後まで読んだ値 ≈ a × 静的評価 + b、幅 σ */
 	double up[2], low[2];	/**< [kind]：上側（β 切り）・下側（α 切り）の幅の倍率 */
+	double bias_limit[2];	/**< [kind]：偏りの傾き a を掛ける浅い値の範囲 |x| ≤ L（0 は頭打ちなし）。外は x + (a−1)·(±L) + b */
 } ProbcutModel;
 extern ProbcutModel PROBCUT_MODEL;
 

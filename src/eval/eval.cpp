@@ -16,6 +16,7 @@
 #include "util/options.h"
 #include "core/move.h"
 #include "util/util.h"
+#include "eval/eval_nnue.h"	// 12/18 nnue
 
 #include <stdlib.h>
 #include <assert.h>
@@ -1312,6 +1313,8 @@ static void eval_load(const char* file, const bool any_model)
  *   end-gate-bias <空き> a b         同、門（無ければ end-bias）
  *   end-static <空き> σ a b          終盤の静的カット（-pc-static-end）：最後までの値 ≈ a·静的評価 + b、幅 σ
  *   mid-up x / mid-low x / end-up x / end-low x   上側・下側の幅の倍率（既定 1）
+ *   mid-bias-limit L / end-bias-limit L   偏り（と門の偏り）の傾き a を浅い値 |x| ≤ L だけに掛ける（既定 0 = 頭打ちなし）。
+ *                                    深い値 ≈ x + (a−1)·clamp(x, −L, L) + b（pc-slope の頭打ちと同じ形に切片 b を足した物）
  * 空きの間は直線で補い、端より外は端の値。深さの列も同じ。表の無い物は今の式。
  */
 ProbcutModel PROBCUT_MODEL;
@@ -1424,6 +1427,12 @@ static void probcut_model_open(const char *eval_file)
 			if (strstr(key, "-up")) M->up[kind] = x; else M->low[kind] = x;
 			continue;
 		}
+		if (strcmp(key, "mid-bias-limit") == 0 || strcmp(key, "end-bias-limit") == 0) {
+			double x;
+			if (sscanf(p, "%lf", &x) != 1 || !(x >= 0.0 && x <= 64.0)) { ok = false; continue; }
+			M->bias_limit[key[0] == 'e'] = x;
+			continue;
+		}
 		if (strcmp(key, "mid-depths") == 0) {
 			while (n_depth < 64 && sscanf(p, "%d%n", depths + n_depth, &u) == 1) {
 				if (depths[n_depth] < 0 || depths[n_depth] > 60 || (n_depth && depths[n_depth] <= depths[n_depth - 1])) ok = false;
@@ -1507,6 +1516,7 @@ void eval_open(const char* file)
 	free(EVAL_WEIGHT);	// the search reads EVAL_FLAT only (eval_load() keeps the interleaved table)
 	EVAL_WEIGHT = NULL;
 #endif
+	nnue_open(EVAL_FILE);	// 12/18 nnue：残差の網（-nnue・-nnue-lazy が無ければ何もしない）
 }
 
 /**
@@ -1515,6 +1525,7 @@ void eval_open(const char* file)
 void eval_close(void)
 {
 	eval_tilt_close();
+	nnue_close();	// 12/18 nnue
 	free(OPPONENT_FEATURE);
 	OPPONENT_FEATURE = NULL;
 #ifdef __AVX512F__

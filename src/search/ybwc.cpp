@@ -401,10 +401,12 @@ void task_search(Task *task)
 		if (task->lazy_sel >= 0) {
 			for (int s = task->lazy_sel; !search->stop && s <= search->options.selectivity; ++s) {
 				search->selectivity = s;
+				search->nnue_skip = search_nnue_skip(task->lazy_depth, s, search->eval.n_empties); // 12/18 nnend
 				PVS_midgame(search, SCORE_MIN, SCORE_MAX, task->lazy_depth, NULL);
 			}
 		} else {
 			for (int d = task->lazy_depth; !search->stop && d < search->eval.n_empties; d += 2) {
+				search->nnue_skip = search_nnue_skip(d, search->selectivity, search->eval.n_empties); // 12/18 nnend
 				PVS_midgame(search, SCORE_MIN, SCORE_MAX, d, NULL);
 			}
 		}

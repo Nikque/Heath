@@ -103,6 +103,7 @@ typedef struct {
 	double time_ext_max;                  /**< longest stretch of the time of a move (x its time) */
 	double time_ext_h;                    /**< part of the estimated next iteration that must fit to start it */
 	bool time_stop_master;                /**< a split search compares the time with the times of the master, not with its own copy (the default; false: as up to heath.19) */
+	bool time_ext_samekind;               /**< extfix (12/18): no time_ext stretch on a fail low in an iteration of another kind than the last (midgame -> depth = empties); off by default */
 	int sort_eval_shift[3];               /**< move sorting: right shift of the eval weight for sort depths 0, 1-2, 3+ (1,0,0; an exact search to the end: 2,1,0) */
 	int sort_min_depth;                   /**< move sorting: lowest depth of the sorting with an evaluation (7; 0 = the table, as an exact search to the end) */
 	bool split_probe;                     /**< split the nodes of probcut searches between threads (true as before) */
@@ -131,6 +132,14 @@ typedef struct {
 	int endorder_w;                       /**< 表の 1 石あたりの重み（着手数 1 つ = 32768、既定 16384） */
 	int endorder_mid;                     /**< 最後まで読む中盤の節点で、空きがこれ以下なら浅い読みの代わりに表で並べる（0 = しない） */
 	bool endorder_probe_stats;            /**< 並べの下見・浅い読みで数えた節点を別に積み、終わりに出す（1 スレッドの比べ用、既定 off。木は変えない） */
+	/* 12/18 枝 nnue：残差の網（既定は網なし＝土台と節点まで同じ） */
+	char *nnue_file;                      /**< 網のファイル（NULL：環境変数 HEATH_NNUE_FILE、それも無く nnue_lazy > 0 なら <eval file>.nn、off：読まない） */
+	char *nnue_lo_file;                   /**< 12/18 nnlo：2 つ目の網（24〜35 手など。NULL：環境変数 HEATH_NNUE_LO_FILE、それも無く nnue_lazy > 0 なら <eval file>.nnlo、off：読まない） */
+	char *nnue_tilt_file;                 /**< 12/18 nnpre：2 つ目の表（s＋r 用、.tilt と同じ形。NULL：環境変数 HEATH_NNUE_TILT_FILE、それも無く nnue_lazy > 0 なら <eval file>.tilt.nn、off：読まない） */
+	int nnue_lazy;                        /**< 門の幅 C（石）：探索の葉の線形の値が [alpha − C, beta + C] の時だけ網を動かす。0 = 網を使わない */
+	int nnue_end;                         /**< 12/18 nnend：2 = on（既定、今と同じ）、1 = sel（根が選択度 100% の最後まで読む読みの木では網を呼ばない）、0 = off（根が深さ ≥ 空きの読みの木では呼ばない） */
+	bool nnue_stats;                      /**< 葉・門を通った葉・網を動かした葉の数を終わりに出す（1 スレッドの比べ用、既定 off。木は変えない） */
+	int nnue_pre;                         /**< 12/18 nnpre：2 = auto（網の頭の mode、既定）、1 = on（全部の網を表の前に足す）、0 = off（全部の網を表の後に足す） */
 	// rootsel (12/18 3b): only with a time (not with -l); 0 = off, the same nodes as before
 	int rs_verify;                        /**< midgame iteration of this depth or more: searched again at the same depth at 87% */
 	int rs_verify2;                       /**< midgame iteration of this depth or more: also at 95% */

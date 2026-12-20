@@ -11,6 +11,7 @@
 
 #include "util/cpp_headers.h"
 #include "search/search.h"
+#include "eval/eval_nnue.h"	// 12/18 nnue
 
 #include "core/bit.h"
 #include "util/options.h"
@@ -299,6 +300,7 @@ int search_eval_0(Search *search)
 	if (EVAL_HAS_MOBILITY) score += mobility_eval(60 - search->eval.n_empties, search->board.player, search->board.opponent);
 #endif
 	score = eval_tilt_apply(60 - search->eval.n_empties, score);	// tilt table of the ply, if any (eval.h)
+	if (NNUE_STATS_ON) ++NNUE_STATS.by_ply[60 - search->eval.n_empties][3];	// 12/18 nnue：数えるだけ
 
 	if (score > 0) score += 64;	else score -= 64;
 	score /= 128;
@@ -338,7 +340,13 @@ int search_eval_0_parts(Search *search, int *raw)
  * @param moves Next turn legal moves.
  * @return An evaluated min score.
  */
-int search_eval_1(Search *search, int alpha, int beta, unsigned long long moves)
+/*
+ * 12/18 枝 nnue：NN = true は探索の葉（search_eval_2 から）で、線形の値が窓 [alpha − C, beta + C]（C = -nnue-lazy、石）に
+ * 入る時だけ残差の網を足す（設計 4 節）。手の並べ（move.cpp）からは NN = false のまま（今と同じ）。
+ * score は葉の手番から見た値（1/128 石）で、alpha・alphathres と同じ向き（min を取る段）。
+ */
+template <bool NN>
+static int search_eval_1_t(Search *search, int alpha, int beta, unsigned long long moves)
 {
 	int x, score, bestscore, alphathres;
 	unsigned long long flipped;
@@ -375,7 +383,31 @@ int search_eval_1(Search *search, int alpha, int beta, unsigned long long moves)
 #if EVAL_MOBILITY
 			if (EVAL_HAS_MOBILITY) score += mobility_eval(60 - search->eval.n_empties + 1, search->board.opponent ^ flipped, search->board.player ^ (flipped | x_to_bit(x)));
 #endif
+			const int raw = score;	// 12/18 nnpre：表の前の生の値（前に足す形の網で使う）
 			score = eval_tilt_apply(60 - search->eval.n_empties + 1, score);	// tilt table of the ply, if any: monotone, so the minimum and alphathres keep their meaning
+			if (NN) {	// 12/18 nnue：門
+				const int leaf_empties = search->eval.n_empties - 1;
+				const bool in_ply = NNUE_PLY_ON[60 - leaf_empties];	// 12/18 nnlo：1 つ目か 2 つ目の網の手数
+				const int lazy = options.nnue_lazy * 128;
+				const bool pass = in_ply && score >= alpha * 128 - lazy && score <= beta * 128 + lazy;
+				if (NNUE_STATS_ON) {
+					++NNUE_STATS.leaves;
+					++NNUE_STATS.by_ply[60 - leaf_empties][0];
+					if (pass) ++NNUE_STATS.by_ply[60 - leaf_empties][1];
+					if (in_ply) {
+						++NNUE_STATS.in_ply;
+						const int d = score < alpha * 128 ? alpha * 128 - score : score > beta * 128 ? score - beta * 128 : 0;
+						const int c = (d + 127) >> 7;
+						++NNUE_STATS.dist[c < 65 ? c : 65];
+						if (pass) ++NNUE_STATS.passed;
+					}
+				}
+				if (pass) {	// 12/18 nnpre：前に足す形は 表(生の値＋残差)、今の形は 表(生の値)＋残差
+					const int r = nnue_residual(&Ev, leaf_empties);
+					if (NNUE_PLY_PRE[60 - leaf_empties]) score = eval_tilt_apply_table(NNUE_PLY_TILT[60 - leaf_empties], raw + r);
+					else score += r;
+				}
+			} else if (NNUE_STATS_ON) ++NNUE_STATS.by_ply[61 - search->eval.n_empties][2];	// 12/18 nnue：網の外の道の葉（数えるだけ）
 
 			if (score < bestscore)
 				bestscore = score;
@@ -391,7 +423,7 @@ int search_eval_1(Search *search, int alpha, int beta, unsigned long long moves)
 		moves = get_moves(search->board.opponent, search->board.player);
 		if (moves) {
 			search_update_pass_midgame(search, &Ev);
-			bestscore = -search_eval_1(search, -beta, -alpha, moves);
+			bestscore = -search_eval_1_t<NN>(search, -beta, -alpha, moves);
 			search_restore_pass_midgame(search, &Ev);
 		} else { // game over
 			bestscore = -search_solve(search);
@@ -400,6 +432,11 @@ int search_eval_1(Search *search, int alpha, int beta, unsigned long long moves)
 
 	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
 	return bestscore;
+}
+
+int search_eval_1(Search *search, int alpha, int beta, unsigned long long moves)
+{
+	return search_eval_1_t<false>(search, alpha, beta, moves);
 }
 
 /**
@@ -428,7 +465,7 @@ int search_eval_1(Search *search, int alpha, int beta, unsigned long long moves)
  * @param board0 Board before the moves.
  * @return the best score.
  */
-template <int PARITY>
+template <int PARITY, bool NN>
 static EDAX_FORCE_INLINE int search_eval_2_moves(Search *search, int alpha, const int beta, unsigned long long moves, const Eval *eval0, const V2DI board0)
 {
 	int x = NOMOVE, bestscore = -SCORE_INF, score;
@@ -442,7 +479,7 @@ static EDAX_FORCE_INLINE int search_eval_2_moves(Search *search, int alpha, cons
 		moves &= ~x_to_bit(x);
 		flipped = vboard_next(board0, x, &search->board);
 		eval_update_sse_parity(x, flipped, &search->eval, eval0, PARITY);
-		score = search_eval_1(search, alpha, beta, board_get_moves(&search->board));
+		score = search_eval_1_t<NN>(search, alpha, beta, board_get_moves(&search->board));
 
 		if (score > bestscore) {
 			bestscore = score;
@@ -455,7 +492,8 @@ static EDAX_FORCE_INLINE int search_eval_2_moves(Search *search, int alpha, cons
 }
 #endif
 
-int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
+template <bool NN>
+static int search_eval_2_t(Search *search, int alpha, int beta, unsigned long long moves)
 {
 	int x, bestscore, score;
 	unsigned long long flipped;
@@ -477,8 +515,8 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 		x = NOMOVE;
 #if (defined(hasSSE2) || defined(__ARM_NEON)) && !defined(ANDROID)
 		(void) x; (void) flipped; (void) score;
-		if (eval0.n_empties & 1) bestscore = search_eval_2_moves<1>(search, alpha, beta, moves, &eval0, board0);
-		else bestscore = search_eval_2_moves<0>(search, alpha, beta, moves, &eval0, board0);
+		if (eval0.n_empties & 1) bestscore = search_eval_2_moves<1, NN>(search, alpha, beta, moves, &eval0, board0);
+		else bestscore = search_eval_2_moves<0, NN>(search, alpha, beta, moves, &eval0, board0);
 #else
 		do {
 			do {
@@ -489,7 +527,7 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 			// search->empties[prev].next = search->empties[x].next;	// let search_eval_1 skip the last occupied
 			flipped = vboard_next(board0, x, &search->board);
 			eval_update_leaf(x, flipped, &search->eval, &eval0);
-			score = search_eval_1(search, alpha, beta, board_get_moves(&search->board));
+			score = search_eval_1_t<NN>(search, alpha, beta, board_get_moves(&search->board));
 			// search->empties[prev].next = x;	// restore
 
 			if (score > bestscore) {
@@ -507,7 +545,7 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 		moves = get_moves(search->board.opponent, search->board.player);
 		if (moves) {
 			search_update_pass_midgame(search, &eval0);
-			bestscore = -search_eval_2(search, -beta, -alpha, moves);
+			bestscore = -search_eval_2_t<NN>(search, -beta, -alpha, moves);
 			search_restore_pass_midgame(search, &eval0);
 		} else { // game over
 			bestscore = search_solve(search);
@@ -517,6 +555,20 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
 
 	return bestscore;
+}
+
+/** 手の並べ（move.cpp）から：網なし（今と同じ） */
+int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
+{
+	return search_eval_2_t<false>(search, alpha, beta, moves);
+}
+
+/** 12/18 nnue：探索の深さ 2 の節点から。網が読めて -nnue-lazy > 0 なら葉で門を掛ける */
+static inline int search_eval_2_search(Search *search, int alpha, int beta, unsigned long long moves)
+{
+	// 12/18 nnend：根の読みで決めた印（-nnue-end sel・off）の木では網を呼ばない
+	if (NNUE_LOADED && options.nnue_lazy > 0 && !search->nnue_skip) return search_eval_2_t<true>(search, alpha, beta, moves);
+	return search_eval_2_t<false>(search, alpha, beta, moves);
 }
 
 static inline void search_update_probcut(Search *search, const NodeType node_type) 
@@ -614,6 +666,17 @@ static void probcut_count_dev(const Search *search, const int depth, const int p
  */
 static inline int probcut_bound_up(const double x) { return (int) MAX(SCORE_MIN + 1.0, MIN(SCORE_MAX + 0.0, ceil(x - 1e-6))); }
 static inline int probcut_bound_low(const double x) { return (int) MIN(SCORE_MAX - 1.0, MAX(SCORE_MIN + 0.0, floor(x + 1e-6))); }
+/* 12/18 枝 biaslimit：深い値 y ≈ x + (a−1)·clamp(x, −L, L) + b の逆（浅い値 x）。増える関数なので、β 側は切り上げ・α 側は切り捨てのまま向きが合う。
+ * L = 0（頭打ちなし）は (y − b) / a そのもの（頭打ちの無いファイルでは今と同じ値）。|y − b| ≤ a·L も (y − b) / a。 */
+static inline double probcut_bias_inverse(const double y, const double a, const double b, const double L)
+{
+	const double u = y - b;
+	if (L > 0.0) {
+		if (u > a * L) return u - (a - 1.0) * L;
+		if (u < -a * L) return u + (a - 1.0) * L;
+	}
+	return u / a;
+}
 
 static bool search_probcut_model(Search *search, const int alpha, const int depth, const int probcut_depth, const int n_moves, Node *parent, int *value)
 {
@@ -638,6 +701,7 @@ static bool search_probcut_model(Search *search, const int alpha, const int dept
 	const int error_up = (int) (ft * sigma * up + RCD), error_low = (int) (ft * sigma * low + RCD);
 	const double a = biased ? M->bias_a[kind][empties] : 1.0, b = biased ? M->bias_b[kind][empties] : 0.0;
 	const double ga = gate_biased ? M->gate_a[kind][empties] : 1.0, gb = gate_biased ? M->gate_b[kind][empties] : 0.0;
+	const double bias_limit = model ? M->bias_limit[kind] : 0.0;	// 12/18 biaslimit：偏りと門の偏りの両方に掛ける（pc-slope の門と同じ）
 
 	const int eval_score = search_eval_0(search);
 	const double gate_sigma = (model && M->has_gate[kind]) ? M->gate[kind][empties][depth]
@@ -659,10 +723,10 @@ static bool search_probcut_model(Search *search, const int alpha, const int dept
 	// 上側
 	int eval_beta = beta - eval_error_up;
 	int probcut_beta = beta + error_up;
-	if (gate_biased) eval_beta = (int) ceil((beta - gb) / ga) - eval_error_up;
+	if (gate_biased) eval_beta = (int) ceil(probcut_bias_inverse(beta, ga, gb, bias_limit)) - eval_error_up;
 	else if (sloped) eval_beta = (int) ceil(probcut_probe_of(beta)) - eval_error_up;
 	if (probcut_beta < SCORE_MAX) {
-		if (biased) probcut_beta = probcut_bound_up((probcut_beta - b) / a);
+		if (biased) probcut_beta = probcut_bound_up(probcut_bias_inverse(probcut_beta, a, b, bias_limit));
 		else if (sloped) probcut_beta = (int) ceil(probcut_probe_of(probcut_beta) - 1e-6);
 	}
 	if ((eval_score >= eval_beta || !options.pc_gate) && probcut_beta < SCORE_MAX) {
@@ -680,10 +744,10 @@ static bool search_probcut_model(Search *search, const int alpha, const int dept
 	// 下側
 	int eval_alpha = alpha + eval_error_low;
 	int probcut_alpha = alpha - error_low;
-	if (gate_biased) eval_alpha = (int) floor((alpha - gb) / ga) + eval_error_low;
+	if (gate_biased) eval_alpha = (int) floor(probcut_bias_inverse(alpha, ga, gb, bias_limit)) + eval_error_low;
 	else if (sloped) eval_alpha = (int) floor(probcut_probe_of(alpha)) + eval_error_low;
 	if (probcut_alpha > SCORE_MIN) {
-		if (biased) probcut_alpha = probcut_bound_low((probcut_alpha - b) / a);
+		if (biased) probcut_alpha = probcut_bound_low(probcut_bias_inverse(probcut_alpha, a, b, bias_limit));
 		else if (sloped) probcut_alpha = (int) floor(probcut_probe_of(probcut_alpha) + 1e-6);
 	}
 	if ((eval_score < eval_alpha || !options.pc_gate) && probcut_alpha > SCORE_MIN) {
@@ -823,7 +887,7 @@ static int NWS_shallow(Search *search, const int alpha, int depth, HashTable *ha
 	if (depth == 2) {
 		unsigned long long moves;
 		EDAX_INLINE_CALLS moves = board_get_moves(&search->board);
-		return search_eval_2(search, alpha, alpha + 1, moves);
+		return search_eval_2_search(search, alpha, alpha + 1, moves);
 	}
 
 	SEARCH_STATS(++statistics.n_NWS_midgame);
@@ -924,7 +988,7 @@ int PVS_shallow(Search *search, int alpha, int beta, int depth)
 	Board board0;
 	long long nodes_org;
 
-	if (depth == 2) return search_eval_2(search, alpha, beta, board_get_moves(&search->board));
+	if (depth == 2) return search_eval_2_search(search, alpha, beta, board_get_moves(&search->board));
 
 	SEARCH_STATS(++statistics.n_PVS_shallow);
 	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);
@@ -1198,7 +1262,7 @@ int PVS_midgame(Search *search, const int alpha, const int beta, int depth, Node
 	else if (USE_PV_EXTENSION && search->eval.n_empties <= search->depth_pv_extension)
 		depth = search->eval.n_empties;
 	else if (depth == 2 && search->eval.n_empties > 2)
-		return search_eval_2(search, alpha, beta, board_get_moves(&search->board));
+		return search_eval_2_search(search, alpha, beta, board_get_moves(&search->board));
 
 	nodes_org = search_count_nodes(search);
 	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);
