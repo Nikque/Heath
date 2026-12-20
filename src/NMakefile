@@ -115,7 +115,8 @@ clang-a64+crc:
 # The two profile runs of a program are two command lines: two processes, one after the other.
 # Build the x86 targets from a native x86 prompt (vcvarsall x86): the instrumented exe needs the x86 pgort140.dll.
 # PGO_EVAL: the eval.dat that the profile runs read (an absolute path; the default is bin\data\eval.dat,
-# the one of eval2: give the eval.dat of the release of EVAL_SLOTS). pgo-record.cmd writes its SHA-256 in
+# the one of eval2: give the eval.dat of the release of EVAL_SLOTS), with its companions next to it (the same name with
+# .tilt, .nn, .nnlo and .mpc): the programs read them too. pgo-record.cmd writes the SHA-256 of these files in
 # ..\bin\pgo-build.txt with the SHA-256 of the program, the commit and PGO_SLOTS (package-release.py checks them).
 !IFNDEF PGO_EVAL
 PGO_EVAL = $(MAKEDIR)\..\bin\data\eval.dat
@@ -221,7 +222,7 @@ vc-lib-x64:
 vc-lib: vc-lib-x64 vc-lib-x64-v3 vc-lib-x64-v4
 
 # Profile-guided builds of the library (used for the release dlls), from an x64 prompt. Each dll is built
-# with /LTCG:PGI in its own folder of ..\tests\libedax\pgo (with data\eval.dat, a copy of PGO_EVAL), then
+# with /LTCG:PGI in its own folder of ..\tests\libedax\pgo (with data\eval.dat, a copy of PGO_EVAL, and its companions), then
 # tests\libedax_test.c is linked with its import library and run there twice, each run its own process:
 # the search of "libedax_test <dll> bench 20 1" (one thread), then the whole api test (a failure stops the
 # build; its output is libedax_test-pgi.log). The dll is linked again with /LTCG:PGO and copied to ..\bin.
@@ -232,6 +233,7 @@ vc-pgo-lib-x64-v4:
 	if exist $(PGO_LIB)\x64-v4 rmdir /s /q $(PGO_LIB)\x64-v4
 	mkdir $(PGO_LIB)\x64-v4\data
 	copy /Y "$(PGO_EVAL)" $(PGO_LIB)\x64-v4\data\eval.dat
+	for %%s in (.tilt .nn .nnlo .mpc) do if exist "$(PGO_EVAL)%%s" copy /Y "$(PGO_EVAL)%%s" $(PGO_LIB)\x64-v4\data\eval.dat%%s
 	cl $(VC_LIB_FLAGS) /arch:AVX512 /vlen=256 /D POPCOUNT all.cpp ws2_32.lib /Fo$(PGO_LIB)\x64-v4\all.obj /Fe$(PGO_LIB)\x64-v4\libedax-x64-v4.dll /link /LTCG:PGI /PGD:$(PGO_LIB)\x64-v4\libedax-x64-v4.pgd /VERSION:4.5 /IMPLIB:$(PGO_LIB)\x64-v4\libedax-x64-v4.lib
 	cl /nologo /utf-8 /O1 /MT /D_CRT_SECURE_NO_DEPRECATE ..\tests\libedax_test.c $(PGO_LIB)\x64-v4\libedax-x64-v4.lib /Fo$(PGO_LIB)\x64-v4\libedax_test.obj /Fe$(PGO_LIB)\x64-v4\libedax_test.exe
 	cd $(PGO_LIB)\x64-v4 && .\libedax_test.exe libedax-x64-v4.dll bench 20 1
@@ -246,6 +248,7 @@ vc-pgo-lib-x64-v3:
 	if exist $(PGO_LIB)\x64-v3 rmdir /s /q $(PGO_LIB)\x64-v3
 	mkdir $(PGO_LIB)\x64-v3\data
 	copy /Y "$(PGO_EVAL)" $(PGO_LIB)\x64-v3\data\eval.dat
+	for %%s in (.tilt .nn .nnlo .mpc) do if exist "$(PGO_EVAL)%%s" copy /Y "$(PGO_EVAL)%%s" $(PGO_LIB)\x64-v3\data\eval.dat%%s
 	cl $(VC_LIB_FLAGS) /arch:AVX2 /D POPCOUNT all.cpp ws2_32.lib /Fo$(PGO_LIB)\x64-v3\all.obj /Fe$(PGO_LIB)\x64-v3\libedax-x64-v3.dll /link /LTCG:PGI /PGD:$(PGO_LIB)\x64-v3\libedax-x64-v3.pgd /VERSION:4.5 /IMPLIB:$(PGO_LIB)\x64-v3\libedax-x64-v3.lib
 	cl /nologo /utf-8 /O1 /MT /D_CRT_SECURE_NO_DEPRECATE ..\tests\libedax_test.c $(PGO_LIB)\x64-v3\libedax-x64-v3.lib /Fo$(PGO_LIB)\x64-v3\libedax_test.obj /Fe$(PGO_LIB)\x64-v3\libedax_test.exe
 	cd $(PGO_LIB)\x64-v3 && .\libedax_test.exe libedax-x64-v3.dll bench 20 1
@@ -260,6 +263,7 @@ vc-pgo-lib-x64:
 	if exist $(PGO_LIB)\x64 rmdir /s /q $(PGO_LIB)\x64
 	mkdir $(PGO_LIB)\x64\data
 	copy /Y "$(PGO_EVAL)" $(PGO_LIB)\x64\data\eval.dat
+	for %%s in (.tilt .nn .nnlo .mpc) do if exist "$(PGO_EVAL)%%s" copy /Y "$(PGO_EVAL)%%s" $(PGO_LIB)\x64\data\eval.dat%%s
 	cl $(VC_LIB_FLAGS) all.cpp ws2_32.lib /Fo$(PGO_LIB)\x64\all.obj /Fe$(PGO_LIB)\x64\libedax-x64.dll /link /LTCG:PGI /PGD:$(PGO_LIB)\x64\libedax-x64.pgd /VERSION:4.5 /IMPLIB:$(PGO_LIB)\x64\libedax-x64.lib
 	cl /nologo /utf-8 /O1 /MT /D_CRT_SECURE_NO_DEPRECATE ..\tests\libedax_test.c $(PGO_LIB)\x64\libedax-x64.lib /Fo$(PGO_LIB)\x64\libedax_test.obj /Fe$(PGO_LIB)\x64\libedax_test.exe
 	cd $(PGO_LIB)\x64 && .\libedax_test.exe libedax-x64.dll bench 20 1

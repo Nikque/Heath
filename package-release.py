@@ -7,13 +7,14 @@ Usage: python package-release.py path/to/edax-4.5.5-heath.N-64.zip --slots 64|48
 --slots: the feature slots of the binaries (EVAL_SLOTS of their build).
 --eval: the eval.dat put in the ZIP as bin/data/eval.dat (default: bin/data/eval.dat of the repository, the
 one of eval2, refused). It must hold the weights of the model of --slots, checked as Edax reads them
-(eval_model below).
+(eval_model below). Its companions, the files of the same name with .tilt, .nn, .nnlo and .mpc, are needed next to it
+and go to bin/data/ with it (check_companions below); they are not in the repository.
 --artifacts DIR: directory containing the unmerged release-* artifacts from one workflow run for this build
 (wEdax-arm64.exe, Linux, macOS, Android). The default is release-artifacts/ next to this script.
 --pgo DIR: directory containing the Windows x64 and x86 programs built with PGO (tools/port/build-release.cmd:
 5 executables and 3 DLLs) and their pgo-build.txt. The default is bin/ next to this script.
 Each program must have its line in pgo-build.txt (same SHA-256, a clean source of HEAD, --slots, the --eval
-eval.dat for the profile) and be linked with /LTCG:PGO (the POGO entry of the program says PGU).
+eval.dat and the same companions for the profile) and be linked with /LTCG:PGO (the POGO entry of the program says PGU).
 --without-macos makes a ZIP to check before the macOS files (built by the
 release-binaries workflow) are there: it leaves them out.
 The 32-bit macOS executable is intentionally omitted: current Xcode SDKs
@@ -109,6 +110,29 @@ def eval_model(data: bytes, name: str) -> str:
             if data[at:at + sizes[g] * 2].strip(b"\0"):
                 return "64"
     return "48"
+
+
+# the companions of eval.dat that Heath reads since heath.24: the table of the plies, the two residual networks, the
+# coefficients of probcut; with the first bytes of each file
+COMPANIONS = {"tilt": b"EDXTILT1", "nn": b"HEATHNN1", "nnlo": b"HEATHNN1", "mpc": b"heath-mpc "}
+# where the files made for one set of weights hold its FNV (8 bytes)
+COMPANION_WEIGHTS = {"tilt": 8, "nn": 40, "nnlo": 40}
+
+
+def check_companions(eval_file):
+    """The companions of an eval.dat: {kind: data}. Stops when one is missing or of another form."""
+    found = {}
+    for kind, magic in COMPANIONS.items():
+        path = Path(f"{eval_file}.{kind}")
+        if not path.is_file():
+            raise SystemExit(f"missing file: {path}")
+        found[kind] = path.read_bytes()
+        if not found[kind].startswith(magic):
+            raise SystemExit(f"{path} is not a .{kind} file of Heath")
+    if len({found[kind][at:at + 8] for kind, at in COMPANION_WEIGHTS.items()}) != 1:
+        raise SystemExit(f"the companions of {eval_file} are not all made for the same weights")
+    return found
+
 
 BINARIES = (
     "bin/aEdax-arm64-v8a",
@@ -222,7 +246,7 @@ def check_windows_programs(sources, names):
                 raise SystemExit(f"{sources[name]} は PGO（/LTCG:PGO）でビルドしたものではありません（POGO: {signatures}）")
 
 
-def check_pgo_build(pgo, names, eval_sha256, slots=None):
+def check_pgo_build(pgo, names, eval_sha256, slots=None, companions=None):
     """Checks the PGO programs of names in pgo against pgo/pgo-build.txt; returns their commit (or None)."""
     wanted = [name for name in names if name in PGO_FILES]
     if not wanted:
@@ -251,6 +275,9 @@ def check_pgo_build(pgo, names, eval_sha256, slots=None):
             raise SystemExit(f"{path.name} は、コミットと違うソース（src・include・tests）でビルドしたものです")
         if line.get("eval", "").lower() != eval_sha256:
             raise SystemExit(f"{path.name} のプロファイルは、ZIP に入れる eval.dat と違う eval.dat で取ったものです")
+        for kind, digest in (companions or {}).items():
+            if line.get(kind, "").lower() != digest:
+                raise SystemExit(f"{path.name} のプロファイルは、ZIP に入れる eval.dat.{kind} と違うファイルで取ったものです")
         if slots is not None and line.get("slots") != slots:
             raise SystemExit(f"{path.name} は {line.get('slots')} 枠のビルドで、--slots {slots} と違います")
         machine, signatures = pe_build(data, str(path))
@@ -278,6 +305,10 @@ OTHER_FILES = (
     "bin/config.ini",
     "bin/data/book.dat",
     "bin/data/eval.dat",
+    "bin/data/eval.dat.tilt",
+    "bin/data/eval.dat.nn",
+    "bin/data/eval.dat.nnlo",
+    "bin/data/eval.dat.mpc",
     "problem/README.md",
     "problem/fforum-1-19.obf",
     "problem/fforum-20-39.obf",
@@ -369,6 +400,11 @@ def main() -> None:
         raise SystemExit(f"{eval_file} holds {held}, not those of the {slots} slots of the binaries")
     print(f"bin/data/eval.dat: {eval_file}, weights of the {model}-slot model, SHA-256 {sha256(eval_data).hexdigest()}")
 
+    companions = check_companions(eval_file)
+    data_files = {"bin/data/eval.dat": eval_data, **{f"bin/data/eval.dat.{kind}": data for kind, data in companions.items()}}
+    for name, data in data_files.items():
+        print(f"{name}: {len(data)} bytes, SHA-256 {sha256(data).hexdigest()}")
+
     names = [name for name in (*OTHER_FILES, *MANUAL_FILES, *BINARIES, *LIBRARIES)
              if not (without_macos and name in MACOS_FILES)]
     for name in (*OTHER_FILES, *MANUAL_FILES, *BINARIES, *LIBRARIES):
@@ -378,11 +414,12 @@ def main() -> None:
     # file or a failure leaves no partial ZIP, nor replaces an existing one (up to v4.5.5-nikque.15 it did)
     sources = {name: artifacts / ARTIFACT_FOR[name] / Path(name).name if name in ARTIFACT_FOR else
                pgo / Path(name).name if name in PGO_FILES else ROOT / name for name in names}
-    missing = [str(sources[name]) for name in names if name != "bin/data/eval.dat" and not sources[name].is_file()]
+    missing = [str(sources[name]) for name in names if name not in data_files and not sources[name].is_file()]
     if missing:
         raise SystemExit("missing files: " + ", ".join(missing))
 
-    pgo_commit = check_pgo_build(pgo, names, sha256(eval_data).hexdigest(), slots)
+    pgo_commit = check_pgo_build(pgo, names, sha256(eval_data).hexdigest(), slots,
+                                 {kind: sha256(data).hexdigest() for kind, data in companions.items()})
     check_windows_programs(sources, names)
     check_build_source(artifacts, names, pgo_commit)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -390,7 +427,7 @@ def main() -> None:
     try:
         with ZipFile(partial, "w") as archive:
             for name in names:
-                data = eval_data if name == "bin/data/eval.dat" else sources[name].read_bytes()
+                data = data_files[name] if name in data_files else sources[name].read_bytes()
                 info = ZipInfo(name, date_time=(2026, 9, 27, 0, 0, 0))
                 info.create_system = 3
                 executable = name in (*BINARIES, *LIBRARIES) and not name.endswith((".exe", ".dll"))

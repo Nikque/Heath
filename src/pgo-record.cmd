@@ -1,6 +1,7 @@
 @echo off
 rem Appends one line for a program linked with /LTCG:PGO to pgo-build.txt in the folder of the program:
-rem   /LTCG:PGO <name> sha256=<sha-256 of the program> commit=<HEAD> source=<clean|modified> slots=<slots> eval=<sha-256 of the eval.dat of the profile runs>
+rem   /LTCG:PGO <name> sha256=<sha-256 of the program> commit=<HEAD> source=<clean|modified> slots=<slots> eval=<sha-256 of the eval.dat of the profile runs> tilt=<...> nn=<...> nnlo=<...> mpc=<...>
+rem tilt, nn, nnlo, mpc: the same of its companions (the name of the eval.dat with .tilt, ...), or "-" for a missing one.
 rem source is "modified" when src, include or tests differ from HEAD (files not in git are not seen).
 rem package-release.py reads the last line of each program and refuses a program without one.
 rem usage: pgo-record.cmd <program> <eval.dat of the profile runs> [<slots>]
@@ -15,6 +16,8 @@ call :hash "%~f1" || exit /b 1
 set "HASH_PROGRAM=%HASH%"
 call :hash "%~f2" || exit /b 1
 set "HASH_EVAL=%HASH%"
+set "COMPANIONS="
+for %%s in (tilt nn nnlo mpc) do call :companion "%~f2" %%s || exit /b 1
 set "COMMIT="
 for /f %%c in ('git -C "%~dp0.." rev-parse HEAD') do set "COMMIT=%%c"
 if not defined COMMIT (
@@ -24,9 +27,16 @@ if not defined COMMIT (
 set "SOURCE=clean"
 git -C "%~dp0.." diff --quiet HEAD -- src include tests
 if errorlevel 1 set "SOURCE=modified"
->>"%~dp1pgo-build.txt" echo /LTCG:PGO %~nx1 sha256=%HASH_PROGRAM% commit=%COMMIT% source=%SOURCE% slots=%SLOTS% eval=%HASH_EVAL%
+>>"%~dp1pgo-build.txt" echo /LTCG:PGO %~nx1 sha256=%HASH_PROGRAM% commit=%COMMIT% source=%SOURCE% slots=%SLOTS% eval=%HASH_EVAL%%COMPANIONS%
 if errorlevel 1 exit /b 1
 echo pgo-record: %~nx1 sha256=%HASH_PROGRAM% source=%SOURCE%
+exit /b 0
+
+rem adds " <kind>=<SHA-256 of eval.dat.kind, or ->" to COMPANIONS
+:companion
+set "HASH=-"
+if exist "%~1.%2" call :hash "%~1.%2" || exit /b 1
+set "COMPANIONS=%COMPANIONS% %2=%HASH%"
 exit /b 0
 
 rem the SHA-256 of a file (the second line of certutil, without spaces) in HASH
