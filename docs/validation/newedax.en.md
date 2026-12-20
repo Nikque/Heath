@@ -4,6 +4,57 @@ Tests and measurements done for each version, moved without changes from the for
 
 For what changed, see the [release notes](../../RELEASE-NOTES.md). "Above" and "below" in the text refer to positions in the former document.
 
+## v4.5.5-heath.24
+
+The error by the parity of the search depth:
+
+- 100 positions were taken from the `bookdist-1.0.3` book for each number of empty squares. The score of each position was added to the score of the position after its best move. Without an error, the mean of this sum is 0. Each search used one thread and started with a new hash table.
+
+| Version and level | 42 to 48 empties | 36 to 41 empties | 29 to 35 empties |
+|---|---|---|---|
+| This version, level 18 | -2.11 | -1.71 | -1.49 |
+| v4.5.5-heath.23, level 18 | -1.61 | -1.59 | -1.40 |
+| v4.5.5-nikque.36, level 18 | -1.39 | -1.58 | -1.78 |
+| This version, level 17 | +2.37 | +1.93 | +1.86 |
+
+- The other levels were measured on 400 positions with 29 to 48 empties. The even levels (2 to 16, 20, 22, 24) gave -2.28 to -1.58, the odd levels (1 to 15, 19, 21) +1.84 to +3.44.
+- With 22 to 27 empties at level 18, where both positions are searched to the end of the game, the sum was 0.00 to +0.14.
+
+`book-leaf-parity`:
+
+- In small books (levels 3, 4 and 12; up to 10,610 positions), the scores of all positions and links were compared with a separately written negamax. There were 0 differences. This covers `on` and `off`, 1, 2 and 4 threads, and a book made with `off` and negamaxed again with `on`.
+- `off` was compared with the source before this change, using `book deviate 3 6` with `book-reproducible on` (level 12, an intermediate save at 8,745 positions). The only difference was 1 byte of the time of the save.
+- How many leaves are selected differently in a large real book was not measured.
+
+The evaluation and the NNUE:
+
+- The mean error of the NNUE for moves 18 to 35 was within ±0.03 discs at every move, on positions not used to set its constants. For moves 36 to 53, it was within ±0.06 discs.
+- The scores of 2,016 positions were the same for all 8 symmetries of the board.
+- On 100 positions not used to fit `eval.dat.mpc` (73% selectivity), the mean error of selective searches to the end of the game went from -0.34 to -0.22 discs, with 1.84 times as many nodes.
+- Raising `nnue-lazy` from 5 to 10 changed the mean score of 2,000 positions by +0.02 discs, and took about 1.19 times as long for the same depth. The default stays at 5.
+
+Builds and tests (Windows, 64 slots):
+
+- The 92 regression cases (`regression`, `book-learn`, `book-analyze`) had 0 failures, with builds without PGO.
+- The five executables gave the same node counts: 20,635,266 on 32 midgame positions at level 16, 33,791,557 at level 18, and 88,844,139 on the exact solves of fforum-20-39. There were 0 wrong moves or scores on fforum-20-39.
+- The NNUE code of each instruction set was compared with the reference code (`-nnue-selftest 20000`): 0 differences in all five executables.
+- Without the four files, and with the `eval.dat` of v4.5.5-heath.23, the node counts were the same as in the previous version (32,343,122 in the midgame at level 16, 90,641,591 on fforum-20-39; both builds without PGO).
+- The three DLLs had 0 failures in the 292 API checks. They also read `eval.dat` and its four files from a folder with a Japanese name.
+
+Speed (the released v4.5.5-heath.23 against the PGO builds of this version; one thread, 5 runs each in turn, on a Windows PC with other programs running):
+
+| Executable | 32 midgame positions, level 18 | Exact solves (fforum-20-39) |
+|---|---|---|
+| `wEdax-x86-64-v4.exe` | 1.78 → 2.20 s (1.24 times) | 1.48 → 1.52 s (1.02 times) |
+| `wEdax-x86-64-v3.exe` | 1.89 → 2.64 s (1.40 times) | 1.66 → 1.62 s (0.98 times) |
+| `wEdax-x86-64.exe` | 2.25 → 3.48 s (1.55 times) | 2.08 → 2.16 s (1.04 times) |
+| `wEdax-x86-sse.exe` | 3.05 → 4.11 s (1.35 times) | 2.83 → 2.78 s (0.98 times) |
+| `wEdax-x86.exe` | 3.44 → 11.36 s (3.30 times) | 3.06 → 3.84 s (1.26 times) |
+
+- The times are the medians of 5 runs. The ratios of single runs vary, for example from 1.13 to 1.51 with `-v3`.
+
+Not checked: the playing strength of this version, the effect on a real book grown with it, the speed on Android and ARM devices, and the Linux and macOS builds.
+
 ## v4.5.5-heath.23
 
 - The fix is the same as in nikque.36 of the C version. Tests with one thread, the AVX-512 build (x86-64-v4), gcc 13 without PGO, on Intel Ice Lake (a Google Cloud n2-highcpu-4).

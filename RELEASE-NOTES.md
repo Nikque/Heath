@@ -12,6 +12,7 @@ The table lists corresponding releases. Fixes to shared functionality are carrie
 
 | Heath (newedax) | C (nikque) | C (eval2) |
 |---|---|---|
+| heath.24 | nikque.36 | eval2.23 |
 | heath.23 | nikque.36 | eval2.23 |
 | heath.22 | nikque.35 | eval2.22 |
 | heath.21 | nikque.34 | eval2.21 |
@@ -36,6 +37,52 @@ The table lists corresponding releases. Fixes to shared functionality are carrie
 | newedax.3 | nikque.18 | eval2.6 |
 | newedax.2 | nikque.18 | eval2.6 |
 | newedax.1 | nikque.17 | eval2.5 |
+
+---
+
+## v4.5.5-heath.24
+
+This version makes `book deviate` and the other book commands compare midgame scores correctly. It corrects the error caused by the parity of the search depth, and the 64-slot build has a new evaluation.
+
+**Changes**
+
+- The book commands now correct the scores of midgame leaves by 1 disc before comparing them. A midgame search scores its position about 1 disc too low for the side to move when its depth is even, and about 1 disc too high when its depth is odd. A leaf of the book therefore looked about 2 discs worse than a link, and `book deviate` tended to leave it out.
+  - This applies to the selections of `book deviate` and the other commands, to negamax, to the scores displayed, and to the choice of a move from the book.
+  - The book keeps the leaf scores exactly as the searches returned them.
+  - With the setting `book-leaf-parity` `off`, the scores are compared as in the previous version (the default is `on`. [7.3 of the manual](manual/en/07-book-learning.md)).
+- The `eval.dat` of the 64-slot ZIP is new (trained again).
+- The 64-slot build reads four files next to `eval.dat`: small neural networks (NNUE) that correct the score, a table for the scale of the scores, and the coefficients of the probcut.
+
+| File | Contents | Without it |
+|---|---|---|
+| `eval.dat.tilt` | Table that converts the evaluation to the scale of disc differences | The evaluation is used as it is |
+| `eval.dat.nn` | NNUE that corrects the evaluation from move 36 to 53 | No NNUE at these moves |
+| `eval.dat.nnlo` | NNUE that corrects the evaluation from move 18 to 35 | The same |
+| `eval.dat.mpc` | Coefficients of the probcut | The built-in coefficients are used |
+
+- The NNUE is used only in positions whose evaluation is near the search window. The setting `nnue-lazy` changes this distance (5 discs by default).
+- With the NNUE, the probcut has other default values (`pc-r` 0.95, `pc-tt` `on`). Values you set yourself are kept.
+- New settings: `book-leaf-parity`, `nnue`, `nnue-lo`, `nnue-lazy`, `pc-file`, `pc-tt`. Experimental ones such as `endorder`, `nnue-end` and `time-ext-samekind` are not used by default.
+
+**Compatibility**
+
+- The file formats of `eval.dat` and of the books are the same as in the previous version.
+- After opening a book made with an earlier version, run `book negamax` once: it brings the scores of the positions and links into line with the new comparison. `book deviate` and its family start with a negamax, so they can be run as they are.
+- If you open a book saved by this version in an earlier version or in the C version, the scores of the positions and links are 1 disc off until you run `book negamax`.
+- **The scale of the scores has changed.** From move 12 to move 32, the table makes scores near 0 up to 33% larger. If you add scores of this version to a book with scores of earlier versions, the two scales are mixed, and the disc numbers given to `book deviate` mean something slightly different. The `book leaf recalculate` family makes the scores of the leaves consistent ([8.6 of the manual](manual/en/08-book-maintenance.md)).
+- The results of midgame searches (scores and node counts) differ from the previous version. The scores of exact searches with no selectivity do not change.
+- Without the four files, Edax runs with no warning. When you move `eval.dat`, move all four with it. If you replace `eval.dat` alone, Edax does not start, because `eval.dat.tilt` no longer matches it.
+
+**Notes**
+
+- There is no 48-slot ZIP of this version. The last 48-slot version is v4.5.5-heath.23.
+- The 64-slot ZIP is about 42 MB larger than that of the previous version. The search also takes about 113 MB more memory.
+- Searching to the same depth takes longer than with the previous version. In the midgame at level 18, the time was about 1.2 times as long with `wEdax-x86-64-v4.exe`, 1.4 with `-v3`, 1.6 with `wEdax-x86-64.exe`, 1.4 with `wEdax-x86-sse.exe`, and 3.3 with `wEdax-x86.exe` (for CPUs without SSE2). Exact solves take about the same time, except with `wEdax-x86.exe` (about 1.3 times as long).
+- The five Windows x64 and x86 executables and the three DLLs are PGO builds.
+
+**Not checked**: the playing strength of this version, the effect on a real book grown with it, the speed on Android and ARM devices.
+
+[Tests and measurements](docs/validation/newedax.en.md#v455-heath24)
 
 ---
 

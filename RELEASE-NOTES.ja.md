@@ -12,6 +12,7 @@ C 版から取り込んだ変更の詳細は、[C 版の修正一覧](https://gi
 
 | Heath（newedax） | C 版（nikque） | C 版（eval2） |
 |---|---|---|
+| heath.24 | nikque.36 | eval2.23 |
 | heath.23 | nikque.36 | eval2.23 |
 | heath.22 | nikque.35 | eval2.22 |
 | heath.21 | nikque.34 | eval2.21 |
@@ -36,6 +37,52 @@ C 版から取り込んだ変更の詳細は、[C 版の修正一覧](https://gi
 | newedax.3 | nikque.18 | eval2.6 |
 | newedax.2 | nikque.18 | eval2.6 |
 | newedax.1 | nikque.17 | eval2.5 |
+
+---
+
+## v4.5.5-heath.24
+
+`book deviate` などの book のコマンドで、中盤の評価値を正しく比べるための版です。読みの深さの偶奇によるずれを直し、64 枠の版の評価を新しくしました。
+
+**変更**
+
+- book のコマンドが、中盤の Leaf の評価値を 1 石直してから比べるようになりました。中盤の探索の評価値は、読みの深さが偶数なら手番の側に約 1 石低く、奇数なら約 1 石高く出ます。そのため、book の Leaf は Link より約 2 石悪く見え、`book deviate` で選ばれにくくなっていました。
+  - `book deviate` などの選択、negamax、評価値の表示、book からの手の選択が対象です。
+  - 保存される Leaf の評価値は、探索の結果のままです。
+  - 設定 `book-leaf-parity` を `off` にすると、前の版と同じ比べ方に戻ります（既定は `on`。[マニュアルの 7.3](manual/ja/07-book-learning.md)）。
+- 64 枠の ZIP の `eval.dat` は、学習し直した新しいものです。
+- 64 枠の版は、`eval.dat` の隣の 4 つのファイルを読みます。評価値を直す小さなニューラルネットワーク（NNUE）と、評価値の目盛りの表、probcut の係数です。
+
+| ファイル | 中身 | ないとき |
+|---|---|---|
+| `eval.dat.tilt` | 評価値を石差の目盛りに直す表 | 直さずに使う |
+| `eval.dat.nn` | 36〜53 手目の評価値を直す NNUE | その手数では NNUE を使わない |
+| `eval.dat.nnlo` | 18〜35 手目の評価値を直す NNUE | 同じ |
+| `eval.dat.mpc` | probcut の係数 | 組み込みの係数を使う |
+
+- NNUE は、評価値が探索の範囲に近い局面でだけ使います。範囲は `nnue-lazy` で変えられます（既定は 5 石）。
+- NNUE を使うときは、probcut の既定値が変わります（`pc-r` は 0.95、`pc-tt` は `on`）。設定で書いた値は、そのまま使います。
+- 新しい設定：`book-leaf-parity`・`nnue`・`nnue-lo`・`nnue-lazy`・`pc-file`・`pc-tt`。実験用の `endorder`・`nnue-end`・`time-ext-samekind` などは、既定では使いません。
+
+**互換性**
+
+- `eval.dat` と book のファイル形式は、前の版と同じです。
+- 前の版までに作った book を開いたときは、`book negamax` を 1 度実行すると、局面と Link の評価値が新しい比べ方にそろいます。`book deviate` の仲間は始めに negamax を行うので、そのまま実行できます。
+- この版で保存した book を前の版や C 版で開くと、`book negamax` を行うまで、局面と Link の評価値に 1 石の違いが残ります。
+- **評価値の目盛りが変わりました。** 目盛りの表は、12〜32 手目の評価値を、0 の近くで最大 33% 大きくします。前の版の評価値が入った book に新しい版の評価値を足すと、2 つの目盛りが混ざり、`book deviate` に書く石数の意味が少しずれます。Leaf の評価値をそろえるには、`book leaf recalculate` 系列を使います（[マニュアルの 8.6](manual/ja/08-book-maintenance.md)）。
+- 中盤の探索の結果（評価値・ノード数）は、前の版と変わります。選択なしの完全読みの評価値は変わりません。
+- 4 つのファイルがないときは、警告を出さずに動きます。`eval.dat` を移すときは、4 つとも一緒に移してください。`eval.dat` だけを別のものに替えると、`eval.dat.tilt` と合わないので起動しません。
+
+**注意**
+
+- 48 枠の ZIP は、この版にはありません。48 枠の最後の版は v4.5.5-heath.23 です。
+- 64 枠の ZIP は、前の版より約 42 MB 大きくなりました。探索中のメモリも約 113 MB 増えます。
+- 同じ深さまで読む時間は、前の版より長くなります。中盤の level 18 では、`wEdax-x86-64-v4.exe` が約 1.2 倍、`-v3` が約 1.4 倍、`wEdax-x86-64.exe` が約 1.6 倍、`wEdax-x86-sse.exe` が約 1.4 倍、`wEdax-x86.exe`（SSE2 のない CPU 用）が約 3.3 倍でした。完全読みの時間は、`wEdax-x86.exe`（約 1.3 倍）のほかは、ほぼ同じです。
+- Windows の x64・x86 の実行ファイル 5 本と DLL 3 本は、PGO 付きでビルドしたものです。
+
+**未確認**：この版の対局での強さ、実際の book を育てたときの違い、Android・ARM の端末での速さ。
+
+[検証記録](docs/validation/newedax.ja.md#v455-heath24)
 
 ---
 
