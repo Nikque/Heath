@@ -19,6 +19,7 @@
 
 /* move generation */
 #include "core/board.cpp"
+#include "eval/eval_endorder.cpp"	// 12/18 endorder
 #include "core/move.cpp"
 
 /* eval & search */

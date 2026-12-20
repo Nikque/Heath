@@ -125,6 +125,21 @@ typedef struct {
 	int lmr;                              /**< late move reductions: 0 off, 1 outside probcut searches, 2 everywhere */
 	int lazy;                             /**< helper tasks searching the root deeper (filling the hash table): 0 off, LAZY_AUTO auto */
 	int lazy_min;                         /**< lazy helpers: lowest depth of an iteration with helpers */
+	/* 12/18 枝 endorder：終盤の並べ替えの表（既定は表なし＝土台と節点まで同じ） */
+	char *endorder_file;                  /**< 表のファイル（4 × 59,049 の int16）。NULL なら使わない */
+	int endorder_empties[2];              /**< 表を足す空きの範囲（NWS_endgame・NWS_endgame_local の並べ、既定 7,14） */
+	int endorder_w;                       /**< 表の 1 石あたりの重み（着手数 1 つ = 32768、既定 16384） */
+	int endorder_mid;                     /**< 最後まで読む中盤の節点で、空きがこれ以下なら浅い読みの代わりに表で並べる（0 = しない） */
+	bool endorder_probe_stats;            /**< 並べの下見・浅い読みで数えた節点を別に積み、終わりに出す（1 スレッドの比べ用、既定 off。木は変えない） */
+	// rootsel (12/18 3b): only with a time (not with -l); 0 = off, the same nodes as before
+	int rs_verify;                        /**< midgame iteration of this depth or more: searched again at the same depth at 87% */
+	int rs_verify2;                       /**< midgame iteration of this depth or more: also at 95% */
+	int rs_change;                        /**< midgame iteration of this depth or more whose best move changed (or narrow, rs_gap): searched again at rs_change_sel */
+	int rs_change_sel;                    /**< selectivity of the check of rs_change (0 = 2, 95%) */
+	int rs_gap;                           /**< rs_change also when another move is not proven rs_gap discs or more below the best (0 = off) */
+	int rs_early;                         /**< empties rs_early_lo..rs_early_hi: no midgame iteration after this depth, the selective endgame starts */
+	int rs_early_lo;                      /**< lowest empties of rs_early (0 = 36) */
+	int rs_early_hi;                      /**< highest empties of rs_early (0 = 42) */
 	int book_depth;                       /**< book depth set at startup (book-depth); 0 = auto: keep the depth of the loaded book */
 	int book_format;                      /**< form of the saved book files (book-format): 1 (Edax 4), 2 (NEDXBOOK); 0 = auto: the form of the loaded file; for a new book, the form of the book file it replaces, else 1 */
 	int book_store_tasks;                 /**< games learned at the same time by book store/add/learn (each game uses n_task / book_store_tasks threads), and leaf searches of book link done at the same time; 0 = auto (n_task, the default), 1 = one position after the other */

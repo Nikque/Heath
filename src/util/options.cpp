@@ -12,6 +12,7 @@
 #include "util/stats.h"
 #include "util/util.h"
 #include "search/search.h"
+#include "eval/eval_endorder.h"	// 12/18 endorder
 
 #include <string.h>
 #include <ctype.h>
@@ -88,6 +89,7 @@ Options options = {
 	.pc_file = NULL, .pc_ul = {0.0, 0.0, 0.0, 0.0}, .pc_static_z = 0.0, .pc_static_maxsel = 2, // 12/18 枝 mpc
 	.lmr = 0,
 	.lazy = LAZY_AUTO, .lazy_min = 16, // (lazy auto: the default of Heath)
+	.endorder_file = NULL, .endorder_empties = {7, 14}, .endorder_w = 16384, .endorder_mid = 0, .endorder_probe_stats = false, // 12/18 endorder
 	.book_depth = 0, // book depth: auto (the depth of the loaded book)
 	.book_format = 0, // form of the saved book: auto (the form of the loaded file, or of the file a new book replaces)
 	.book_store_tasks = 0, // games learned at the same time: auto
@@ -137,6 +139,11 @@ void options_usage(void)
 		"  -time-ext-h <x>               part of the next iteration that must fit in the time left to start it (0.5).\n"
 		"  -time-stop-master <on/off>    split searches obey the extended time of the master (on).\n"
 		"  -split-probe <on/off>         split the searches of probcut between threads (on).\n"
+		"  -endorder-file <file>         endgame move ordering table (4 x 59049 int16; none by default).\n"
+		"  -endorder-empties <a,b>       empties where the table sorts the endgame moves (7,14).\n"
+		"  -endorder-w <n>               weight of a disc of the table in the move sorting (16384).\n"
+		"  -endorder-mid <n>             searches to the end: sort with the table up to n empties (0: off).\n"
+		"  -endorder-probe-stats <on/off> print the nodes counted by the move sorting (1 thread; off).\n"
 		"  -pc-r <x>                     probcut: factor of the margins (1).\n"
 		"  -pc-end <x|e:x,...>           probcut: factor of the searches to the end, by empties (0.85).\n"
 		"  -pc-slope <a[,limit[,min]]>   probcut: slope of the searches to the end against their probes (1.3,12).\n"
@@ -473,6 +480,25 @@ int options_read(const char *option, const char *value)
 		else if (string_is(option, "lmr")) options.lmr = option_int(option, value, options.lmr);
 		else if (string_is(option, "lazy")) options.lazy = option_int_or_auto(option, value, options.lazy, LAZY_AUTO);
 		else if (string_is(option, "lazy-min")) options.lazy_min = option_int(option, value, options.lazy_min);
+		// 12/18 枝 endorder
+		else if (string_is(option, "endorder-file")) { option_string(&options.endorder_file, value); endorder_load(options.endorder_file); }
+		else if (string_is(option, "endorder-empties")) {
+			int a = options.endorder_empties[0], b = options.endorder_empties[1];
+			if (sscanf(value, "%d,%d", &a, &b) == 2 && 0 <= a && a <= b && b <= 60) { options.endorder_empties[0] = a; options.endorder_empties[1] = b; }
+			else warn("endorder-empties: bad value %s (a,b)\n", value);
+		}
+		else if (string_is(option, "endorder-w")) options.endorder_w = option_int(option, value, options.endorder_w);
+		else if (string_is(option, "endorder-mid")) options.endorder_mid = option_int(option, value, options.endorder_mid);
+		else if (string_is(option, "endorder-probe-stats")) { option_boolean(option, value, &options.endorder_probe_stats); if (options.endorder_probe_stats) endorder_stats_at_exit(); }
+		// rootsel (12/18 3b)
+		else if (string_is(option, "rs-verify")) options.rs_verify = option_int(option, value, options.rs_verify);
+		else if (string_is(option, "rs-verify2")) options.rs_verify2 = option_int(option, value, options.rs_verify2);
+		else if (string_is(option, "rs-change")) options.rs_change = option_int(option, value, options.rs_change);
+		else if (string_is(option, "rs-change-sel")) options.rs_change_sel = option_int(option, value, options.rs_change_sel);
+		else if (string_is(option, "rs-gap")) options.rs_gap = option_int(option, value, options.rs_gap);
+		else if (string_is(option, "rs-early")) options.rs_early = option_int(option, value, options.rs_early);
+		else if (string_is(option, "rs-early-lo")) options.rs_early_lo = option_int(option, value, options.rs_early_lo);
+		else if (string_is(option, "rs-early-hi")) options.rs_early_hi = option_int(option, value, options.rs_early_hi);
 
 		else if (string_is(option, "pv-debug")) option_boolean(option, value, &options.pv_debug);
 		else if (string_is(option, "pv-check")) option_boolean(option, value, &options.pv_check);
@@ -732,6 +758,15 @@ void options_bound(void)
 	BOUND(options.lmr, 0, 2, "lmr");
 	BOUND(options.lazy, LAZY_AUTO, MAX_THREADS - 1, "lazy");
 	BOUND(options.lazy_min, 8, 60, "lazy-min");
+	// rootsel (12/18 3b)
+	BOUND(options.rs_verify, 0, 60, "rs-verify");
+	BOUND(options.rs_verify2, 0, 60, "rs-verify2");
+	BOUND(options.rs_change, 0, 60, "rs-change");
+	BOUND(options.rs_change_sel, 0, 4, "rs-change-sel");
+	BOUND(options.rs_gap, 0, 64, "rs-gap");
+	BOUND(options.rs_early, 0, 60, "rs-early");
+	BOUND(options.rs_early_lo, 0, 60, "rs-early-lo");
+	BOUND(options.rs_early_hi, 0, 60, "rs-early-hi");
 	options.time_ext_max = MIN(4.0, MAX(1.0, options.time_ext_max));
 	options.time_ext_h = MIN(2.0, MAX(0.0, options.time_ext_h));
 	options.pc_r = MIN(10.0, MAX(0.1, options.pc_r));
@@ -872,5 +907,6 @@ void options_free(void)
 	free(options.book_file);
 	free(options.eval_file);
 	free(options.pc_file);
+	free(options.endorder_file);	// 12/18 endorder
 }
 

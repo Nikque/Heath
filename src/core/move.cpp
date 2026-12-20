@@ -17,6 +17,7 @@
 #include "core/settings.h"
 #include "util/stats.h"
 #include "util/options.h"
+#include "eval/eval_endorder.h"
 
 #include <limits.h>
 #include <assert.h>
@@ -314,10 +315,32 @@ static int movelist_mobility_score(unsigned long long P, unsigned long long O, u
 }
 #endif
 
+/**
+ * 12/18 枝 endorder：終盤の並べ替えの表の項（相手の手番の局面の評価が低いほど先）。1 石 = options.endorder_w。
+ */
+static inline int endorder_order_term(const unsigned long long P, const unsigned long long O)
+{
+	return (int) (-(long long) endorder_eval(P, O) * options.endorder_w / ENDORDER_SCALE);
+}
+
+/** 空き n_empties で表を使うか（表が読めていて、-endorder-empties の範囲の中） */
+static inline bool endorder_use(const int n_empties)
+{
+	return endorder_loaded && options.endorder_w != 0
+		&& options.endorder_empties[0] <= n_empties && n_empties <= options.endorder_empties[1];
+}
+
+static void movelist_evaluate_fast_endorder(MoveList *movelist, Search *search, const unsigned char hashmove[2]);
+
 void movelist_evaluate_fast(MoveList *movelist, Search *search, const unsigned char hashmove[2])
 {
 	Move	*move;
 	int	score, parity_weight;
+
+	if (endorder_use(search->eval.n_empties)) {	// 12/18 endorder（既定では通らない）
+		movelist_evaluate_fast_endorder(movelist, search, hashmove);
+		return;
+	}
 
 	// if (search->eval.n_empties < 21)	// mostly true
 		parity_weight = (search->eval.n_empties < 12) ? w_low_parity : w_mid_parity;
@@ -347,6 +370,44 @@ void movelist_evaluate_fast(MoveList *movelist, Search *search, const unsigned c
 			score += SQUARE_VALUE[move->x]; // square type
 			score += (search->eval.parity & QUADRANT_ID[move->x]) ? parity_weight : 0; // parity
 			SEARCH_UPDATE_ALL_NODES(search->n_nodes);
+			if (options.endorder_probe_stats) ++endorder_probe_nodes;	// (12/18 endorder: 並べの下見で数えた節点を別にも積む。木は変えない)
+		}
+		move->score = score;
+	} while ((move = move->next));
+}
+
+/**
+ * 12/18 枝 endorder：movelist_evaluate_fast に表の項を足した物（-endorder-file と -endorder-empties の範囲だけ）。
+ */
+static void movelist_evaluate_fast_endorder(MoveList *movelist, Search *search, const unsigned char hashmove[2])
+{
+	Move	*move;
+	int	score, parity_weight;
+
+	parity_weight = (search->eval.n_empties < 12) ? w_low_parity : w_mid_parity;
+
+	move = movelist->move[0].next;
+	do {
+		if (move_wipeout(move, &search->board)) score = (1 << 30);
+		else if (move->x == hashmove[0]) score = (1 << 29);
+		else if (move->x == hashmove[1]) score = (1 << 28);
+		else {
+			unsigned long long O = search->board.player ^ (move->flipped | x_to_bit(move->x));
+			unsigned long long P = search->board.opponent ^ move->flipped;
+#ifdef __AVX2__
+			__m128i MM = get_moves_and_potential(_mm256_set1_epi64x(P), _mm256_set1_epi64x(O));
+			score  = (36 - bit_weighted_count(_mm_extract_epi64(MM, 1))) * w_potential_mobility; // potential mobility
+			score += (36 - bit_weighted_count(_mm_cvtsi128_si64(MM))) * w_mobility; // real mobility
+#else
+			unsigned long long dummy;
+			score  = movelist_mobility_score(P, O, &dummy);
+#endif
+			score += get_corner_stability(O) * w_corner_stability; // corner stability
+			score += SQUARE_VALUE[move->x]; // square type
+			score += (search->eval.parity & QUADRANT_ID[move->x]) ? parity_weight : 0; // parity
+			score += endorder_order_term(P, O);
+			SEARCH_UPDATE_ALL_NODES(search->n_nodes);
+			if (options.endorder_probe_stats) ++endorder_probe_nodes;
 		}
 		move->score = score;
 	} while ((move = move->next));
@@ -403,6 +464,12 @@ void movelist_evaluate(MoveList *movelist, Search *search, const HashData *hash_
 	Board board0;
 
 	empties = search->eval.n_empties;
+	// 12/18 endorder：最後まで読む読み（depth >= 空き）で空きが -endorder-mid 以下なら、浅い読みの代わりに表で並べる（既定 0 で通らない）
+	if (options.endorder_mid > 0 && endorder_loaded && options.endorder_w != 0
+	 && depth >= empties && empties <= options.endorder_mid) {
+		movelist_evaluate_fast_endorder(movelist, search, hash_data->move);
+		return;
+	}
 	// min_depth = 9;
 	// if (empties <= 27) min_depth += (30 - empties) / 3;
 	min_depth = min_depth_table[empties];
@@ -412,6 +479,7 @@ void movelist_evaluate(MoveList *movelist, Search *search, const HashData *hash_
 	if (!exact && options.sort_min_depth > 0 && min_depth == 9) min_depth = options.sort_min_depth; // (search-b: the sorting with an evaluation from a lower depth)
 
 	if (depth >= min_depth) {
+		const unsigned long long endorder_nodes0 = search->n_nodes;	// (12/18 endorder: -endorder-probe-stats)
 		if (empties < 21)
 			parity_weight = (empties < 12) ? w_low_parity : w_mid_parity;
 		else	parity_weight = (empties < 30) ? w_high_parity : 0;
@@ -469,6 +537,7 @@ void movelist_evaluate(MoveList *movelist, Search *search, const HashData *hash_
 			}
 			move->score = score;
 		} while ((move = move->next));
+		if (options.endorder_probe_stats) endorder_probe_nodes_mid += search->n_nodes - endorder_nodes0;
 
 	} else	// sort_depth = -1
 		movelist_evaluate_fast(movelist, search, hash_data->move);
