@@ -356,6 +356,7 @@ void nnue_open(const char *eval_file)
 	}
 	nnue_open_net(NNUE_NET + 0, options.nnue_file, "HEATH_NNUE_FILE", ".nn", eval_file);
 	nnue_open_net(NNUE_NET + 1, options.nnue_lo_file, "HEATH_NNUE_LO_FILE", ".nnlo", eval_file);
+	nnue_rebuild_ply();	// (also when both networks stay loaded: eval_tilt_open() has read the tables again, at another address)
 }
 
 /** The inputs u, seen from the player, from the features of a leaf */
