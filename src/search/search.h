@@ -159,6 +159,19 @@ bool search_nnue_skip(const int depth, const int selectivity, const int n_emptie
 extern const signed char NWS_STABILITY_THRESHOLD[];
 extern const signed char PVS_STABILITY_THRESHOLD[];
 extern const unsigned char SQUARE_TYPE[];
+extern const unsigned char PRESORTED_X[64];
+extern unsigned long long MOVES_TO_PRESORTED[8][256];
+static inline unsigned long long moves_to_presorted(const unsigned long long moves)
+{
+	return MOVES_TO_PRESORTED[0][(unsigned char) moves]
+		| MOVES_TO_PRESORTED[1][(unsigned char) (moves >> 8)]
+		| MOVES_TO_PRESORTED[2][(unsigned char) (moves >> 16)]
+		| MOVES_TO_PRESORTED[3][(unsigned char) (moves >> 24)]
+		| MOVES_TO_PRESORTED[4][(unsigned char) (moves >> 32)]
+		| MOVES_TO_PRESORTED[5][(unsigned char) (moves >> 40)]
+		| MOVES_TO_PRESORTED[6][(unsigned char) (moves >> 48)]
+		| MOVES_TO_PRESORTED[7][(unsigned char) (moves >> 56)];
+}
 
 /* function definition */
 void search_global_init(void);

@@ -253,13 +253,10 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 	Eval opp_parent;
 	bool opp_ready = false;
 
-	x = NOMOVE;
+	unsigned long long pm = moves_to_presorted(moves);
 	do {
-		do {
-			x = search->empties[x].next;
-		} while (!(moves & x_to_bit(x)));
-
-		moves &= ~x_to_bit(x);
+		x = PRESORTED_X[first_bit(pm)];
+		pm &= pm - 1;
 		flipped = vboard_flip(board0, x);
 		if (flipped == search->board.opponent)
 			return SCORE_MIN;	// wipeout
@@ -301,7 +298,7 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 					eval_update_leaf(x, flipped, &opp_leaf, &opp_parent);
 #endif
 					r = nnue_residual_u(leaf_ply, opp_leaf.feature.us);
-				} else if (moves) {
+				} else if (pm) {
 					opp_parent.feature = search->eval.feature;
 					eval_pass(&opp_parent);
 					opp_ready = true;
@@ -348,7 +345,7 @@ static EDAX_FORCE_INLINE int search_eval_1_moves(Search *search, const int alpha
 			} else ++NNUE_STATS.by_ply[leaf_ply][2];
 			if (score < bestscore) bestscore = score;
 		}
-	} while (moves && (bestscore > alphathres));
+	} while (pm && (bestscore > alphathres));
 
 	if (fast_lin) {
 		bestscore = eval_tilt_apply_table(tilt_T, best_raw);
@@ -427,15 +424,13 @@ int search_eval_1(Search *search, int alpha, int beta, unsigned long long moves)
 template <int PARITY, bool NN>
 static EDAX_FORCE_INLINE int search_eval_2_moves(Search *search, int alpha, const int beta, unsigned long long moves, const Eval *eval0, const V2DI board0)
 {
-	int x = NOMOVE, bestscore = -SCORE_INF, score;
+	int x, bestscore = -SCORE_INF, score;
 	unsigned long long flipped;
+	unsigned long long pm = moves_to_presorted(moves);
 
 	do {
-		do {
-			x = search->empties[x].next;
-		} while (!(moves & x_to_bit(x)));
-
-		moves &= ~x_to_bit(x);
+		x = PRESORTED_X[first_bit(pm)];
+		pm &= pm - 1;
 		flipped = vboard_next(board0, x, &search->board);
 		eval_update_sse_parity(x, flipped, &search->eval, eval0, PARITY);
 		score = search_eval_1_t<NN>(search, alpha, beta, board_get_moves(&search->board));
@@ -445,7 +440,7 @@ static EDAX_FORCE_INLINE int search_eval_2_moves(Search *search, int alpha, cons
 			if (bestscore >= beta) break;
 			else if (bestscore > alpha) alpha = bestscore;
 		}
-	} while (moves);
+	} while (pm);
 
 	return bestscore;
 }

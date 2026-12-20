@@ -171,12 +171,38 @@ static struct {
 	SpinLock spin;
 } measured_speed;
 
+const unsigned char PRESORTED_X[64] = {
+	A1, A8, H1, H8,                    /* Corner */
+	C4, C5, D3, D6, E3, E6, F4, F5,    /* E */
+	C3, C6, F3, F6,                    /* D */
+	A3, A6, C1, C8, F1, F8, H3, H6,    /* A */
+	A4, A5, D1, D8, E1, E8, H4, H5,    /* B */
+	B4, B5, D2, D7, E2, E7, G4, G5,    /* G */
+	B3, B6, C2, C7, F2, F7, G3, G6,    /* F */
+	A2, A7, B1, B8, G1, G8, H2, H7,    /* C */
+	B2, B7, G2, G7,                    /* X */
+	D4, E4, D5, E5,                    /* center */
+};
+unsigned long long MOVES_TO_PRESORTED[8][256];
+
 void search_global_init(void)
 {
 	int level, n_empties;
 	unsigned char dep, sel;
 
 	spin_init(&measured_speed);
+	{
+		unsigned char sq_pos[64];
+		for (int i = 0; i < 64; ++i) sq_pos[PRESORTED_X[i]] = (unsigned char) i;
+		for (int r = 0; r < 8; ++r) {
+			for (int m = 0; m < 256; ++m) {
+				unsigned long long out = 0;
+				for (int c = 0; c < 8; ++c)
+					if (m & (1 << c)) out |= 1ULL << sq_pos[r * 8 + c];
+				MOVES_TO_PRESORTED[r][m] = out;
+			}
+		}
+	}
 
 	for (level = 0; level <= 60; ++level)
 	for (n_empties = 0; n_empties <= 60; ++n_empties) {
@@ -583,18 +609,6 @@ void search_free(Search *search)
 void search_setup(Search *search)
 {
 	int i, x, prev;
-	static const unsigned char presorted_x[] = {
-		A1, A8, H1, H8,                    /* Corner */
-		C4, C5, D3, D6, E3, E6, F4, F5,    /* E */
-		C3, C6, F3, F6,                    /* D */
-		A3, A6, C1, C8, F1, F8, H3, H6,    /* A */
-		A4, A5, D1, D8, E1, E8, H4, H5,    /* B */
-		B4, B5, D2, D7, E2, E7, G4, G5,    /* G */
-		B3, B6, C2, C7, F2, F7, G3, G6,    /* F */
-		A2, A7, B1, B8, G1, G8, H2, H7,    /* C */
-		B2, B7, G2, G7,                    /* X */
-		D4, E4, D5, E5,                    /* center */
-	};
 
 	const Board * const board = &search->board;
 	unsigned long long E;
@@ -606,7 +620,7 @@ void search_setup(Search *search)
 	prev = NOMOVE;
 	E = ~(board->player | board->opponent);
 	for (i = 0; i < BOARD_SIZE; ++i) {    /* add empty squares */
-		x = presorted_x[i];
+		x = PRESORTED_X[i];
 		if (E & x_to_bit(x)) {
 			search->eval.parity ^= QUADRANT_ID[x];
 			search->empties[prev].next = x;
