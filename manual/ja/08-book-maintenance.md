@@ -389,6 +389,8 @@ Book leaf recalculate4: 1234 leaves already searched again by a run that did not
 
 ### eval.dat を替えたときの手順の例
 
+v4.5.5-heath.24 のように評価データが変わった版に替えたときも、同じです。v4.5.5-heath.24 では、評価値の目盛りも変わりました（12〜32 手目の評価値が、0 の近くで最大 33% 大きくなります）。前の版の評価値が残った book では、新しい評価値と比べるときに、`book deviate` の数の意味が少し変わります。
+
 1. book のファイルのコピーを取る。
 2. 新しい `eval.dat` で Edax を起動する（`-eval-file` か、ファイルの置き換え）。
 3. `init` の後、`book leaf recalculate4 X Y` を実行する。X・Y は、ふだん `book deviate2` に使っている数にする。

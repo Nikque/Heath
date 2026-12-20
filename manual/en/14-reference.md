@@ -207,7 +207,11 @@ These are normally left unchanged. For their meaning, see the built-in help (`-h
 | `time-ext-h` | a decimal | 0.5 | Part of the next iteration that must fit in the time left to start it |
 | `time-stop-master` | `on` / `off` | `on` | Split searches obey the stretched time of the master |
 | `split-probe` | `on` / `off` | `on` | Split the searches of probcut between threads |
-| `pc-r` | a decimal | 1 | Probcut: factor of the margins |
+| `pc-r` | a decimal | 1 (0.95 with the NNUE) | Probcut: factor of the margins |
+| `pc-tt` | `on` / `off` | `off` (`on` with the NNUE) | Probcut: no shallow search when the hash table alone gives its result (since v4.5.5-heath.24) |
+| `pc-file` | a file, `auto`, `off` | `auto` | Probcut: file of the coefficients. `auto`: the name of the evaluation data with `.mpc` added (since v4.5.5-heath.24) |
+| `nnue`, `nnue-lo` | a file, `off` | the name of the evaluation data with `.nn` and `.nnlo` added | The small neural networks (NNUE) that correct the evaluation, from move 36 to 53 and from move 18 to 35 (since v4.5.5-heath.24) |
+| `nnue-lazy` | an integer, 0 or more | 5 | The NNUE is used only when the evaluation is within this number of discs of the search window. 0: not used (since v4.5.5-heath.24) |
 | `pc-end` | `x` or `e:x,...` | 0.85 | Probcut: factor of the margins of the searches to the end, for all empties or by empties |
 | `pc-gate` | `on` / `off` | `on` | Probcut: shallow searches chosen by the evaluation |
 | `pc-dev-root` | `on` / `off` | `on` | Probcut: the later moves of the root are off the principal variation |
@@ -219,6 +223,9 @@ These are normally left unchanged. For their meaning, see the built-in help (`-h
 |---|---|---|
 | `.dat` (`book.dat`) | A book | [6.6](06-book-basics.md) |
 | `.dat` (`eval.dat`) | The evaluation data | [1.3](01-introduction.md) |
+| `eval.dat.tilt` | Table that converts the evaluation to the scale of disc differences (64-slot build of Heath, since v4.5.5-heath.24). Without it, the evaluation is used as it is | [1.3](01-introduction.md) |
+| `eval.dat.nn`, `eval.dat.nnlo` | The NNUE that correct the evaluation, from move 36 to 53 and from move 18 to 35 (likewise). Without them, Edax runs without the NNUE | [1.3](01-introduction.md) |
+| `eval.dat.mpc` | Coefficients of the probcut (likewise). Without it, the built-in coefficients are used | [1.3](01-introduction.md) |
 | `book.dat.store`, `.gam`, `.dev`, `.dev2`, `.dev3`, `.enh`, `.fill`, `.fill2`, `.play`, `.leaf` to `.leaf4`, `.lexp`, `.mrg`, `.err`, `.dep` | A book saved by a book command itself (an ordinary book file) | [6.6](06-book-basics.md) |
 | `book.dat.tmp.number` | The temporary file of a save in progress (if one is left over, it can be deleted) | [13.3](13-troubleshooting.md) |
 | `book.dat.damaged` (`.damaged.1`, …) | A book file that could not be read, kept instead of being overwritten | [13.1](13-troubleshooting.md) |

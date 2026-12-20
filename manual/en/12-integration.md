@@ -121,7 +121,7 @@ The libraries in `bin/` of the package:
 
 Steps:
 
-1. Place the library and `data/eval.dat` (required) in your program's folder. Add `data/book.dat` and `config.ini` if needed.
+1. Place the library and `data/eval.dat` (required; with the 64-slot build of Heath, also the `.tilt`, `.nn`, `.nnlo` and `.mpc` files next to it) in your program's folder. Add `data/book.dat` and `config.ini` if needed.
 2. From C or C++, include `src/api/libedax.h` from the source. From another language, load the library through that language's foreign function interface (for Dart there is a package named libedax4dart).
 3. Call `libedax_initialize` first (the settings are read there), start a game with `edax_init`, and call `libedax_terminate` at the end.
 4. The functions correspond to Edax commands (`edax_play`, `edax_go`, `edax_hint`, `edax_book_deviate`, …).

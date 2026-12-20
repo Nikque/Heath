@@ -20,6 +20,7 @@ The evaluation data (`eval.dat`) is different:
 - Since v4.5.5-newedax.13, the evaluation has 64 feature slots (or 48 in the 48-slot build).
 - Each build reads the `eval.dat` of its release ZIP.
 - The `eval.dat` of the original Edax and of eval2 cannot be used. They are read with a warning, but the evaluation is then wrong.
+- Since v4.5.5-heath.24, the 64-slot build of Heath also reads four files next to `eval.dat`: `eval.dat.tilt`, `eval.dat.nn`, `eval.dat.nnlo` and `eval.dat.mpc` ([14.6](14-reference.md)). When you move `eval.dat`, move all four with it.
 
 **Heath (formerly newedax)** is the eval2 line of this fixed version ported to C++23. Its versions up to v4.5.5-newedax.15 are named `v4.5.5-newedax.N`.
 
@@ -48,6 +49,7 @@ The ZIP file on the Releases page contains the following:
 |---|---|
 | `bin/` | The executables (table below), the libraries (libedax), the settings file `config.ini`, and `README.MS-Windows.txt`, the note for Windows that came with the original Edax |
 | `bin/data/eval.dat` | The evaluation data. **Edax does not start without it** |
+| `bin/data/eval.dat.tilt`, `.nn`, `.nnlo`, `.mpc` | Files that complete the evaluation data (64-slot build of Heath, since v4.5.5-heath.24) |
 | `bin/data/book.dat` | A first book (nearly empty: it holds the initial position only) |
 | `problem/` | Endgame problem sets (`fforum-1-19.obf` and three more; [chapter 11](11-solve-bench.md)) |
 | `README.md` | Overview of this fork (English and Japanese) and the upstream README |

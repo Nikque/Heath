@@ -129,7 +129,7 @@ The package's `bin/config.ini` contains these settings. The "built-in value" is 
 | Setting | Built-in value | Meaning |
 |---|---|---|
 | `book-file` | `data/book.dat` | The book file. It is read at start, and the automatic saves go there (and to this name with an extension added) |
-| `eval-file` | `data/eval.dat` | The evaluation data file |
+| `eval-file` | `data/eval.dat` | The evaluation data file. The 64-slot build of Heath also reads the files of this name with `.tilt`, `.nn`, `.nnlo` and `.mpc` added ([14.6](14-reference.md)) |
 | `book-randomness` | 0 | When playing from the book: by how many discs a move may be worse than the best one and still be chosen. [Chapter 6](06-book-basics.md) |
 | `book-store-auto-save` | `on` | Save to `<book file>.store` after `book store` and `book learn`, or not. [Chapter 7](07-book-learning.md) |
 | `game-time` (`-t`) | none | Time for a whole game. [3.8](03-playing.md) |

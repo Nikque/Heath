@@ -143,7 +143,7 @@ wEdax-x86-64.exe -l 12 -n 4 -book-file data/my.dat
 | 設定 | 組み込みの値 | 意味 |
 |---|---|---|
 | `book-file` | `data/book.dat` | book のファイル。起動のときに読み、自動保存もここ（と、この名前に拡張子を足した名前）に行う |
-| `eval-file` | `data/eval.dat` | 評価データのファイル |
+| `eval-file` | `data/eval.dat` | 評価データのファイル。Heath の 64 枠の版は、同じ名前に `.tilt`・`.nn`・`.nnlo`・`.mpc` を足したファイルも読む（[14.6](14-reference.md)） |
 | `book-randomness` | 0 | book から打つとき、最善の手より何石まで悪い手を選んでよいか。[6 章](06-book-basics.md) |
 | `book-store-auto-save` | `on` | `book store`・`book learn` の後で、`<book のファイル名>.store` に保存するかどうか。[7 章](07-book-learning.md) |
 | `game-time`（`-t`） | なし | 1 局の持ち時間。[3.8](03-playing.md) |

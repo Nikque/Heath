@@ -22,6 +22,7 @@ book のファイル形式は、元の Edax 4.5.5 と同じです。元の Edax 
 - v4.5.5-newedax.13 から、評価関数は 64 枠（48 枠の版では 48 枠）になりました。
 - それぞれの版は、Release の ZIP に入っている `eval.dat` を読みます。
 - 元の Edax と eval2 の `eval.dat` は使えません。警告を出して読みますが、評価が正しくなりません。
+- Heath の 64 枠の版は、v4.5.5-heath.24 から、`eval.dat` の隣の 4 つのファイル（`eval.dat.tilt`・`eval.dat.nn`・`eval.dat.nnlo`・`eval.dat.mpc`）も読みます（[14.6](14-reference.md)）。`eval.dat` を移すときは、4 つとも一緒に移します。
 
 **Heath（旧名 newedax）**は、この修正版の eval2 の系列を C++23 に移したものです。v4.5.5-newedax.15 までの版の名前は `v4.5.5-newedax.N` です。
 
@@ -53,6 +54,7 @@ Release のページからダウンロードした ZIP を展開すると、次�
 |---|---|
 | `bin/` | 実行ファイル（下の表）、ライブラリ（libedax）、設定ファイル `config.ini`、元の Edax に付いていた Windows 向けの説明 `README.MS-Windows.txt`（英語） |
 | `bin/data/eval.dat` | 評価データ。**これがないと Edax は起動しません** |
+| `bin/data/eval.dat.tilt`・`.nn`・`.nnlo`・`.mpc` | 評価データを補うファイル（Heath の 64 枠の版。v4.5.5-heath.24 から） |
 | `bin/data/book.dat` | 最初の book（初期局面が 1 つ入っているだけの、ほぼ空の book） |
 | `problem/` | 終盤の問題集（`fforum-1-19.obf` など 4 ファイル。[11 章](11-solve-bench.md)） |
 | `README.md` | この版の概要（英語・日本語）と、元の Edax の説明 |
