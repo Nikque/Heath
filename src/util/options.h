@@ -118,6 +118,7 @@ typedef struct {
 	bool pc_dev_root;                     /**< probcut: count the moves of the root after the first one as off the PV */
 	double pc_mob[3][3];                  /**< probcut: factor a + b log(own moves) + c log(opponent moves) for up to 34, 46 and 60 empties, off with 0,0,0 */
 	bool pc_gate;                         /**< probcut: the evaluation decides whether a shallow search is tried (false: always tried, to count) */
+	bool pc_r_set, pc_slope_set, pc_tt_set; /**< probcut: pc_r, pc_slope, pc_tt given by the user (else options_network_defaults() chooses them) */
 	bool pc_tt;                           /**< 12/19 nnpc：置換表の項目だけで MPC の下読みの結論が決まる時は下読みをしない（既定 off） */
 	bool pc_nn;                           /**< 12/19 nnpc：MPC の門の評価に NNUE（門の閾値から nnue-lazy 石以内の時、既定 off） */
 	double pc_r_nn;                       /**< 12/19 nnpc：両方の葉が NNUE の手数の対（終盤は下読みの葉）の MPC の幅の倍率（既定 1） */
@@ -176,6 +177,7 @@ int options_read(const char*, const char*);
 void options_parse(const char*);
 void options_parse_defaults(const char*);
 void options_bound(void);
+void options_network_defaults(const bool);
 int hash_table_size_auto(const int);
 void options_free(void);
 void options_dump(FILE *f);

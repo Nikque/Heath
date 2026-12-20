@@ -1516,7 +1516,8 @@ void eval_open(const char* file)
 	free(EVAL_WEIGHT);	// the search reads EVAL_FLAT only (eval_load() keeps the interleaved table)
 	EVAL_WEIGHT = NULL;
 #endif
-	nnue_open(EVAL_FILE);	// 12/18 nnue：残差の網（-nnue・-nnue-lazy が無ければ何もしない）
+	nnue_open(EVAL_FILE);	// the residual networks, if any
+	options_network_defaults(NNUE_LOADED && options.nnue_lazy > 0);
 }
 
 /**

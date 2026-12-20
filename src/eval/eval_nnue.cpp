@@ -1,16 +1,17 @@
 /**
  * @file eval_nnue.cpp
  *
- * 12/18 枝 nnue：パターンの評価値（.tilt の表を通した後、1/128 石）に足す残差の小さな網の、読み込みと推論。
+ * Loading and inference of the small networks whose output (the residual, 1/128 disc) is added to the sum of the weights.
  *
- * 設計は fix1218/nnue/設計.md。Egaroucid（GitHub の枝 dev-nnue-20261019）の考え方（線形の値＋残差、
- * 窓の近くの葉だけで網を動かす、int8 の第 1 層、対の積の活性、手数ごとの頭）だけを取り、源は写していない。
- * 入力は Heath の 64 枠の特徴の番号そのもの（新しい形の計算は無い）、行は 15 の表 × 59,049。
+ * The ideas (a linear evaluation plus a residual, the network only at the leaves near the window, an int8 first layer,
+ * products of pairs as activation, a head by ply) are those of Egaroucid (GitHub, branch dev-nnue-20261019); its source
+ * is not used. The inputs are the indices of the 64 slots of the evaluation themselves; rows: 15 tables x 59,049.
  *
- * 色の見方：Eval の特徴は「空きが偶数なら数字 0 = 手番の石、奇数なら手番でない側の石」の約束（eval_set）。
- * 網の入力 u は手番の見方にそろえる：空きが奇数の葉は、特徴の写しに eval_pass() を掛けた物（自分で色を入れ替えない）。
+ * Colours: the features of Eval hold "digit 0 = a disc of the player when the number of empties is even, of the opponent
+ * when it is odd" (eval_set). The inputs u are always seen from the player: with an odd number of empties, the copy of
+ * the features goes through eval_pass().
  *
- * all.cpp で eval.cpp の後に含める（eval.cpp の EVAL_FILE・eval_file_fnv・eval_pass を使う）。
+ * Included by all.cpp after eval.cpp (uses EVAL_FILE, eval_file_fnv and eval_pass of eval.cpp).
  */
 
 #include "eval/eval_nnue.h"
@@ -20,13 +21,13 @@ enum {
 	NNUE_TABLE_ROWS = 59049,
 	NNUE_N_ROWS = NNUE_N_TABLE * NNUE_TABLE_ROWS,	// 885,735
 	NNUE_H = 16,
-	NNUE_MAX_W = 64,	// 12/18 nnw64：幅 16・32・64
+	NNUE_MAX_W = 64,	// width 16, 32 or 64
 	NNUE_MAX_K = NNUE_MAX_W / 2,
 	NNUE_MAX_HEADS = 18,
 	NNUE_HEADER = 128,
 };
 
-/** 枠 i（0〜63）の表の番号（設計 1.1）。Heath の accumlate_eval の表の引き方と同じ */
+/** Table of the slot i (0 to 63): as accumlate_eval() reads them */
 static const unsigned char NNUE_SLOT_TABLE[64] = {
 	13, 13, 13, 13,  0,  0,  0,  0,  1,  1,  1,  1, 12, 12, 12, 12,
 	 8,  8,  8,  8, 10, 10, 10, 10, 11, 11, 11, 11,  9,  9, 14, 14,
@@ -35,41 +36,41 @@ static const unsigned char NNUE_SLOT_TABLE[64] = {
 };
 
 typedef struct NnueHead {
-	alignas(64) short l1_pair[NNUE_MAX_K / 2][NNUE_H * 2];	/**< [g][2h + e] = l1_w[h][2g + e]（SIMD の madd 用に並べ替えた写し） */
-	alignas(64) int out_w32[NNUE_H];	/**< out_w を int32 に広げた写し */
+	alignas(64) short l1_pair[NNUE_MAX_K / 2][NNUE_H * 2];	/**< [g][2h + e] = l1_w[h][2g + e] (copy in the order of the SIMD madd) */
+	alignas(64) int out_w32[NNUE_H];	/**< copy of out_w as int32 */
 	signed char l1_w[NNUE_H][NNUE_MAX_K];	/**< 1/64 */
 	int l1_b[NNUE_H];	/**< 1/8192 */
 	short out_w[NNUE_H];	/**< 1/64 */
-	int out_b;	/**< 1/8192 石 */
+	int out_b;	/**< 1/8192 disc */
 } NnueHead;
 
 typedef struct NnueNet {
-	int W;	/**< 第 1 層の幅（16・32・64） */
-	signed char *ft;	/**< [行][W]、64 バイト境界 */
-	void *ft_mem;	/**< ft の確保の元 */
+	int W;	/**< width of the first layer (16, 32 or 64) */
+	signed char *ft;	/**< [row][W], aligned on 64 bytes */
+	void *ft_mem;	/**< allocation of ft */
 	alignas(64) short ft_bias[NNUE_MAX_W];	/**< 1/512 */
 	NnueHead head[NNUE_MAX_HEADS];
-	unsigned int row_base[64];	/**< 枠 i の最初の行 = 表の番号 × 59,049 */
-	char *file;	/**< 読んだファイルの名 */
-	int first_ply, n_heads;	/**< 網の手数の範囲（頭から） */
-	int mode;	/**< 12/18 nnpre：頭の 56。0 = 表の後の値に足す、1 = 表の前の生の値に足して表に通す */
-	int scale;	/**< 12/18 nnpre：頭の 60。残差の倍率 ×1/256（頭の 0 は 256） */
-	unsigned long long tilt2_fnv;	/**< 12/18 nnpre：頭の 64。0 = 1 つ目の表、それ以外 = 2 つ目の表のファイルの FNV-1a 64 */
+	unsigned int row_base[64];	/**< first row of the slot i = its table x 59,049 */
+	char *file;	/**< name of the file */
+	int first_ply, n_heads;	/**< plies of the network */
+	int mode;	/**< header, offset 56. 0: added after the tilt table; 1: added to the sum of the weights, then read through the table */
+	int scale;	/**< header, offset 60. factor of the residual, 1/256 (0 in the header: 256) */
+	unsigned long long tilt2_fnv;	/**< header, offset 64. 0: the tilt table of the evaluation; else the FNV-1a 64 of the file of the second tilt table */
 	bool loaded;
 } NnueNet;
 
-/** 12/18 nnlo：網は 2 つまで。[0] = 1 つ目（-nnue、36〜53 手など）、[1] = 2 つ目（-nnue-lo、24〜35 手など）。手数が重なれば 1 つ目 */
+/** At most two networks: [0] -nnue (plies 36 to 53), [1] -nnue-lo (earlier plies). A ply that both have reads the first */
 static NnueNet NNUE_NET[2];
-static const NnueNet *NNUE_PLY_NET[61];	/**< 葉の手数ごとに使う網（無ければ nullptr） */
-unsigned char NNUE_PLY_ON[61];	/**< 葉の手数ごとに網がある（門の範囲の照らし用） */
-bool NNUE_LOADED = false;	/**< どちらかの網が読めている */
-int NNUE_FIRST_PLY = 36, NNUE_N_HEADS = 0;	/**< 1 つ目の網の手数の範囲 */
+static const NnueNet *NNUE_PLY_NET[61];	/**< network of each ply of a leaf (nullptr: none) */
+unsigned char NNUE_PLY_ON[61];	/**< true for the plies with a network */
+bool NNUE_LOADED = false;	/**< a network is loaded */
+int NNUE_FIRST_PLY = 36, NNUE_N_HEADS = 0;	/**< plies of the first network */
 NnueStats NNUE_STATS;
 bool NNUE_STATS_ON = false;
-/** 12/18 nnpre：葉の手数ごとに「前に足す形」なら 1、その時 s＋r を通す表（nullptr = 表なし、s＋r のまま） */
+/** By ply: 1 when the residual r is added before the tilt table, and the table that reads s + r (nullptr: none) */
 unsigned char NNUE_PLY_PRE[61];
 const int *NNUE_PLY_TILT[61];
-/** 12/18 nnpre：2 つ目の表（.tilt と同じ形。-nnue-tilt・環境変数 HEATH_NNUE_TILT_FILE・隣の "<eval file>.tilt.nn"） */
+/** Second tilt table (same form as .tilt: -nnue-tilt, HEATH_NNUE_TILT_FILE, or "<eval file>.tilt.nn") */
 static const int *NNUE_TILT2[61];
 static int *NNUE_TILT2_DATA = NULL;
 static unsigned long long NNUE_TILT2_FNV = 0;
@@ -84,14 +85,14 @@ static unsigned long long nnue_fnv_or_0(const char *file)
 	return eval_file_fnv(file);
 }
 
-/** 手数ごとの表と大域の印を、読めている網から作り直す（重なりは 1 つ目） */
+/** Set the tables by ply from the networks that are loaded (a ply of both: the first network) */
 static void nnue_rebuild_ply(void)
 {
 	for (int p = 0; p <= 60; ++p) { NNUE_PLY_NET[p] = nullptr; NNUE_PLY_ON[p] = 0; NNUE_PLY_PRE[p] = 0; NNUE_PLY_TILT[p] = EVAL_TILT[p]; }
 	for (int k = 1; k >= 0; --k) {
 		const NnueNet *N = NNUE_NET + k;
 		if (!N->loaded) continue;
-		// 12/18 nnpre：-nnue-pre auto（2）は頭の mode、on（1）・off（0）は全部の網に強制
+		// -nnue-pre: auto (2) as the header says, on (1) or off (0) for every network
 		const int pre = options.nnue_pre == 2 ? (N->mode == 1) : options.nnue_pre == 1;
 		for (int p = N->first_ply; p < N->first_ply + N->n_heads && p <= 60; ++p) {
 			NNUE_PLY_NET[p] = N; NNUE_PLY_ON[p] = 1;
@@ -128,15 +129,15 @@ void nnue_close(void)
 	nnue_rebuild_ply();
 }
 
-/** 12/18 nnpre：-nnue-pre を変えた時に手数ごとの表を作り直す */
+/** After a change of -nnue-pre */
 void nnue_refresh(void)
 {
 	nnue_rebuild_ply();
 }
 
 /**
- * 12/18 nnpre：2 つ目の表（s＋r 用）を読む。形は "<eval file>.tilt" と同じ（EDXTILT1、重みの FNV、61 手数の flag と 4097 個）。
- * 誤りは WARNING を出して表なし（網の頭が tilt2_fnv を求めていれば、その網も使わない）。FNV はファイル全体の FNV-1a 64。
+ * @brief Load the second tilt table, of the same form as "<eval file>.tilt" (EDXTILT1, FNV of the weights, flag and 4097 entries by ply).
+ * An error gives a warning and no table (a network whose header asks for it is then not used either).
  */
 static void nnue_tilt2_open(const char *eval_file)
 {
@@ -151,7 +152,7 @@ static void nnue_tilt2_open(const char *eval_file)
 		auto_name = (char *) malloc(strlen(eval_file) + 9);
 		strcpy(auto_name, eval_file); strcat(auto_name, ".tilt.nn");
 		FILE *f = fopen(auto_name, "rb");
-		if (f == NULL) { free(auto_name); nnue_tilt2_close(); return; }	// 隣に無ければ表 2 なし（網の頭が求めていれば網の方で WARNING）
+		if (f == NULL) { free(auto_name); nnue_tilt2_close(); return; }	// none: a network that asks for it gives the warning
 		fclose(f);
 		name = auto_name;
 	}
@@ -159,15 +160,15 @@ static void nnue_tilt2_open(const char *eval_file)
 	nnue_tilt2_close();
 
 	FILE *f = fopen(name, "rb");
-	if (f == NULL) { warn("nnue: 2 つ目の表 %s を開けない。表 2 は使わない\n", name); free(auto_name); return; }
+	if (f == NULL) { warn("nnue: cannot open the second tilt table %s: not used\n", name); free(auto_name); return; }
 	unsigned long long fnv = 14695981039346656037ULL;
 	for (int c; (c = fgetc(f)) != EOF; ) { fnv ^= (unsigned char) c; fnv *= 1099511628211ULL; }
 	rewind(f);
 	struct { char magic[8]; unsigned long long hash; int n_ply, n, step, lo; } h;
 	bool ok = fread(&h, sizeof h, 1, f) == 1 && memcmp(h.magic, "EDXTILT1", 8) == 0
 		&& h.n_ply == 61 && h.n == EVAL_TILT_N && h.step == EVAL_TILT_STEP && h.lo == EVAL_TILT_LO;
-	if (!ok) { warn("nnue: 2 つ目の表 %s の頭が合わない。表 2 は使わない\n", name); fclose(f); free(auto_name); return; }
-	if (h.hash != eval_file_fnv(eval_file)) { warn("nnue: 2 つ目の表 %s は別の重みの表。表 2 は使わない\n", name); fclose(f); free(auto_name); return; }
+	if (!ok) { warn("nnue: %s is not a file of tilt tables of this version: not used\n", name); fclose(f); free(auto_name); return; }
+	if (h.hash != eval_file_fnv(eval_file)) { warn("nnue: the second tilt table %s was not made for this evaluation file: not used\n", name); fclose(f); free(auto_name); return; }
 	int *data = (int *) malloc(sizeof (int) * 61 * EVAL_TILT_N);
 	int flag[61], n_table = 0;
 	ok = data != NULL;
@@ -176,17 +177,17 @@ static void nnue_tilt2_open(const char *eval_file)
 		if (!ok || !flag[p]) continue;
 		int *T = data + (size_t) p * EVAL_TILT_N;
 		ok = fread(T, sizeof (int), EVAL_TILT_N, f) == EVAL_TILT_N;
-		for (int i = 0; ok && i < EVAL_TILT_N; ++i) ok = !(T[i] < -64 * 128 * 256 || T[i] > 64 * 128 * 256 || (i && T[i] < T[i - 1]));	// 1 つ目と同じ照らし（単調）
+		for (int i = 0; ok && i < EVAL_TILT_N; ++i) ok = !(T[i] < -64 * 128 * 256 || T[i] > 64 * 128 * 256 || (i && T[i] < T[i - 1]));	// not decreasing, as the first table
 		++n_table;
 	}
 	ok = ok && fgetc(f) == EOF;
 	fclose(f);
-	if (!ok) { warn("nnue: 2 つ目の表 %s を読めない（長さ・flag・単調でない）。表 2 は使わない\n", name); free(data); free(auto_name); return; }
+	if (!ok) { warn("nnue: cannot read the second tilt table %s: not used\n", name); free(data); free(auto_name); return; }
 	NNUE_TILT2_DATA = data;
 	for (int p = 0; p < 61; ++p) NNUE_TILT2[p] = flag[p] ? data + (size_t) p * EVAL_TILT_N : nullptr;
 	NNUE_TILT2_FNV = fnv;
 	NNUE_TILT2_FILE = string_duplicate(name);
-	if (options.verbosity >= 1) fprintf(stderr, "<nnue: 2 つ目の表 %s を読んだ（%d 手数、FNV %016llx）>\n", name, n_table, fnv);
+	if (options.verbosity >= 1) fprintf(stderr, "<nnue: second tilt table loaded from %s (%d plies, FNV %016llx)>\n", name, n_table, fnv);
 	free(auto_name);
 }
 
@@ -198,7 +199,7 @@ static bool nnue_read(FILE *f, void *p, const size_t n)
 static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 {
 	FILE *f = fopen(name, "rb");
-	if (f == NULL) { warn("nnue: %s を開けない。網は使わない\n", name); return false; }
+	if (f == NULL) { warn("nnue: cannot open %s: the network is not used\n", name); return false; }
 	unsigned char h[NNUE_HEADER];
 	int v[8];
 	unsigned long long want_eval = 0, want_tilt = 0, tilt2_fnv = 0;
@@ -208,22 +209,22 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 		memcpy(v, h + 8, sizeof v);
 		memcpy(&want_eval, h + 40, 8);
 		memcpy(&want_tilt, h + 48, 8);
-		memcpy(&mode, h + 56, 4);	// 12/18 nnpre：前に足す形の印
+		memcpy(&mode, h + 56, 4);
 		memcpy(&scale, h + 60, 4);
 		memcpy(&tilt2_fnv, h + 64, 8);
-		for (int k = 72; k < NNUE_HEADER; ++k) if (h[k]) ok = false;	// 残りの予約は 0
+		for (int k = 72; k < NNUE_HEADER; ++k) if (h[k]) ok = false;	// reserved: 0
 	}
 	if (scale == 0) scale = 256;
 	if (!ok || memcmp(h, "HEATHNN1", 8) != 0 || v[0] != 1 || v[1] != NNUE_N_TABLE || v[2] != NNUE_TABLE_ROWS
 	 || v[3] != NNUE_N_ROWS || (v[4] != 16 && v[4] != 32 && v[4] != 64) || v[5] != NNUE_H || v[6] < 0 || v[7] < 1 || v[7] > NNUE_MAX_HEADS
 	 || v[6] + v[7] > 61 || (mode != 0 && mode != 1) || scale < 1 || scale > 65536) {
-		warn("nnue: %s の頭が合わない（印・版・表・行・W・H・手数・頭の数・mode・scale・予約）。網は使わない\n", name);
+		warn("nnue: %s is not a network of this version: not used\n", name);
 		fclose(f);
 		return false;
 	}
-	if (tilt2_fnv != 0 && tilt2_fnv != NNUE_TILT2_FNV) {	// 12/18 nnpre：網が求める 2 つ目の表が無い・違う
-		warn("nnue: %s は 2 つ目の表（FNV %016llx）を求めるが、%s。網は使わない\n", name, tilt2_fnv,
-			NNUE_TILT2_FNV ? "読んだ表と違う" : "表 2 が読めていない（-nnue-tilt か隣の <eval>.tilt.nn）");
+	if (tilt2_fnv != 0 && tilt2_fnv != NNUE_TILT2_FNV) {	// the second tilt table it asks for is missing or another one
+		warn("nnue: %s needs the second tilt table of FNV %016llx, but %s: the network is not used\n", name, tilt2_fnv,
+			NNUE_TILT2_FNV ? "another one is loaded" : "none is loaded (-nnue-tilt, or <eval file>.tilt.nn)");
 		fclose(f);
 		return false;
 	}
@@ -237,12 +238,12 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 	const long long real = ftello(f);
 #endif
 	if (real != size) {
-		warn("nnue: %s の長さ %lld が頭から求めた %lld と違う。網は使わない\n", name, real, size);
+		warn("nnue: %s has %lld bytes instead of %lld: the network is not used\n", name, real, size);
 		fclose(f);
 		return false;
 	}
-	// 重みと表の FNV-1a 64：違えば網を切る（網は重み・表の組ごとに学ぶ）。
-	// 表は網の手数の表だけ（設計 2 版）：手数ごとに flag（int32）、flag = 1 ならその手数の 4097 個の int32
+	// FNV-1a 64 of the weights and of the tilt tables of the plies of the network (by ply: flag, then its 4097 entries if 1):
+	// a network is trained for one set of weights and tables, and is not used with another
 	const unsigned long long fnv_eval = nnue_fnv_or_0(eval_file);
 	unsigned long long fnv_tilt = 14695981039346656037ULL;
 	for (int p = v[6]; p < v[6] + v[7]; ++p) {
@@ -255,7 +256,7 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 		}
 	}
 	if (fnv_eval != want_eval || fnv_tilt != want_tilt) {
-		warn("nnue: %s は別の重み・表の網（頭 eval %016llx tilt %016llx、今 eval %016llx tilt %016llx）。網は使わない\n",
+		warn("nnue: %s was not made for this evaluation file and its tilt tables (eval %016llx tilt %016llx, here %016llx and %016llx): the network is not used\n",
 			name, want_eval, want_tilt, fnv_eval, fnv_tilt);
 		fclose(f);
 		return false;
@@ -263,7 +264,7 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 	fseek(f, NNUE_HEADER, SEEK_SET);
 	const size_t ft_size = (size_t) NNUE_N_ROWS * W;
 	N->ft_mem = malloc(ft_size + 64);
-	if (N->ft_mem == NULL) { warn("nnue: 第 1 層の %zu バイトを確保できない。網は使わない\n", ft_size); fclose(f); return false; }
+	if (N->ft_mem == NULL) { warn("nnue: cannot allocate %zu bytes: the network is not used\n", ft_size); fclose(f); return false; }
 	N->ft = (signed char *) (((uintptr_t) N->ft_mem + 63) & ~(uintptr_t) 63);
 	N->W = W;
 	ok = nnue_read(f, N->ft, ft_size) && nnue_read(f, N->ft_bias, 2 * W);
@@ -281,7 +282,7 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 	char tail[4];
 	ok = ok && nnue_read(f, tail, 4) && memcmp(tail, "NEND", 4) == 0;
 	fclose(f);
-	if (!ok) { warn("nnue: %s を読み切れない（最後の印 NEND まで）。網は使わない\n", name); return false; }
+	if (!ok) { warn("nnue: cannot read %s to its end: the network is not used\n", name); return false; }
 	for (int i = 0; i < 64; ++i) N->row_base[i] = NNUE_SLOT_TABLE[i] * NNUE_TABLE_ROWS;
 	N->file = string_duplicate(name);
 	N->first_ply = v[6];
@@ -291,14 +292,14 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 	N->tilt2_fnv = tilt2_fnv;
 	N->loaded = true;
 	nnue_rebuild_ply();
-	if (options.verbosity >= 1) fprintf(stderr, "<nnue: %s を読んだ（W=%d、手数 %d〜%d、%s%s、scale %d）%s>\n", name, W, v[6], v[6] + n_heads - 1,
-		NNUE_PLY_PRE[v[6]] ? "表の前に足す" : "表の後に足す", tilt2_fnv ? "・表 2" : "", scale, N == NNUE_NET + 1 ? "（2 つ目、-nnue-lo）" : "");
+	if (options.verbosity >= 1) fprintf(stderr, "<nnue: network loaded from %s (width %d, plies %d to %d, %s%s, scale %d)%s>\n", name, W, v[6], v[6] + n_heads - 1,
+		NNUE_PLY_PRE[v[6]] ? "added before the tilt table" : "added after the tilt table", tilt2_fnv ? ", second tilt table" : "", scale, N == NNUE_NET + 1 ? " (-nnue-lo)" : "");
 	return true;
 }
 
 /**
- * 網を読む（eval_open の後に呼ぶ）。-nnue <file>（off で読まない）、無ければ環境変数 HEATH_NNUE_FILE、
- * それも無く -nnue-lazy > 0 なら重みの隣の "<eval file>.nn"。名を指定せず -nnue-lazy 0 なら何もしない。
+ * @brief Load a network: the file of the option (off: none), else of the environment variable, else (with -nnue-lazy > 0)
+ * "<eval file><suffix>" if it exists.
  */
 static void nnue_open_net(NnueNet *N, const char *option, const char *env, const char *suffix, const char *eval_file)
 {
@@ -313,7 +314,7 @@ static void nnue_open_net(NnueNet *N, const char *option, const char *env, const
 		auto_name = (char *) malloc(strlen(eval_file) + strlen(suffix) + 1);
 		strcpy(auto_name, eval_file); strcat(auto_name, suffix);
 		FILE *f = fopen(auto_name, "rb");
-		if (f == NULL) { free(auto_name); nnue_close_net(N); return; }	// 隣に無ければ黙って網なし
+		if (f == NULL) { free(auto_name); nnue_close_net(N); return; }	// none
 		fclose(f);
 		name = auto_name;
 	}
@@ -324,12 +325,15 @@ static void nnue_open_net(NnueNet *N, const char *option, const char *env, const
 	free(auto_name);
 }
 
-/** 1 つ目は -nnue <file>（off で読まない）・環境変数 HEATH_NNUE_FILE・-nnue-lazy > 0 なら隣の "<eval file>.nn"。
- *  12/18 nnlo：2 つ目は -nnue-lo <file>・環境変数 HEATH_NNUE_LO_FILE・-nnue-lazy > 0 なら隣の "<eval file>.nnlo" */
+/** Load the networks of an evaluation file (after its weights and tilt tables): "<eval file>.nn" (plies 36 to 53) and "<eval file>.nnlo" (earlier plies) */
 void nnue_open(const char *eval_file)
 {
-	nnue_tilt2_open(eval_file);	// 12/18 nnpre：網の頭の tilt2_fnv を照らすので先に
-	if (NNUE_TILT2_FNV == 0) {	// 表 2 が無くなった・変わった時は、それを求める網を読み直させる
+#if EVAL_SLOTS != 64
+	(void) eval_file; // (the rows of the networks are those of the 64 slots)
+	return;
+#endif
+	nnue_tilt2_open(eval_file);	// (first: the headers of the networks are checked against it)
+	if (NNUE_TILT2_FNV == 0) {	// (a network that needs a table that is gone is loaded again)
 		for (int k = 0; k < 2; ++k) if (NNUE_NET[k].loaded && NNUE_NET[k].tilt2_fnv) nnue_close_net(NNUE_NET + k);
 	} else {
 		for (int k = 0; k < 2; ++k) if (NNUE_NET[k].loaded && NNUE_NET[k].tilt2_fnv && NNUE_NET[k].tilt2_fnv != NNUE_TILT2_FNV) nnue_close_net(NNUE_NET + k);
@@ -338,7 +342,7 @@ void nnue_open(const char *eval_file)
 	nnue_open_net(NNUE_NET + 1, options.nnue_lo_file, "HEATH_NNUE_LO_FILE", ".nnlo", eval_file);
 }
 
-/** 葉の特徴から手番の見方の番号 u（設計 1.2） */
+/** The inputs u, seen from the player, from the features of a leaf */
 static inline void nnue_inputs(const Eval *leaf, const int leaf_empties, unsigned short *u)
 {
 	if (leaf_empties & 1) {
@@ -349,13 +353,13 @@ static inline void nnue_inputs(const Eval *leaf, const int leaf_empties, unsigne
 	} else memcpy(u, leaf->feature.us, 64 * sizeof (unsigned short));
 }
 
-/** 1/8192 石の出力を 1/128 石へ（半分は 0 から遠い側へ） */
+/** 1/8192 disc to 1/128 disc (halves away from 0) */
 static inline int nnue_round(const int o)
 {
 	return (o >= 0) ? ((o + 32) >> 6) : -((-o + 32) >> 6);
 }
 
-/** 12/18 nnpre：頭の scale（256 = 倍率 1）を掛けて丸める。r = 符号(o) × ((|o| × scale ＋ 8192) >> 14)。scale 256 は nnue_round と同じ */
+/** With the scale of the header (256: 1): sign(o) ((|o| scale + 8192) >> 14); the same as nnue_round() with 256 */
 static inline int nnue_round_net(const NnueNet *N, const int o)
 {
 	if (N->scale == 256) return nnue_round(o);
@@ -364,7 +368,7 @@ static inline int nnue_round_net(const NnueNet *N, const int o)
 	return o < 0 ? -r : r;
 }
 
-/** スカラーの参照（設計 3 節そのまま） */
+/** Reference, without SIMD (the SIMD versions give the same values: see nnue_selftest) */
 static int nnue_forward_ref(const NnueNet *N, const unsigned short *u, const int hd)
 {
 	const int W = N->W, K = W / 2;
@@ -393,7 +397,7 @@ static int nnue_forward_ref(const NnueNet *N, const unsigned short *u, const int
 }
 
 #if defined(__AVX512F__) && defined(__AVX512BW__)
-/** 隠れの層と出力（AVX-512）：xs は x を int16 で K 個（K/2 の対） */
+/** Hidden layer and output (AVX-512): xs holds the K values x as int16 (K/2 pairs) */
 static inline int nnue_head_simd(const short *xs, const int K, const NnueHead *H)
 {
 	__m512i t = _mm512_loadu_si512((const void *) H->l1_b);
@@ -409,7 +413,7 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 {
 	const NnueHead *H = N->head + hd;
 	alignas(64) short xs[NNUE_MAX_K];
-	if (N->W == 64) {	// 12/18 nnw64：1 行 64 バイト＝1 キャッシュ行。前半 32（j 0..31）と後半 32（j 32..63）を別の zmm に
+	if (N->W == 64) {	// a row is a cache line: its two halves in two zmm
 		const signed char *ft = N->ft;
 		__m512i s0 = _mm512_setzero_si512(), s1 = _mm512_setzero_si512();
 		for (int i = 0; i < 64; ++i) {
@@ -424,7 +428,7 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 		s1 = _mm512_adds_epi16(_mm512_slli_epi16(s1, 3), _mm512_load_si512((const void *) (N->ft_bias + 32)));
 		s0 = _mm512_min_epi16(_mm512_max_epi16(s0, zero), c512);
 		s1 = _mm512_min_epi16(_mm512_max_epi16(s1, zero), c512);
-		__m512i x = _mm512_mulhi_epu16(_mm512_slli_epi16(s0, 5), s1);	// x_k = a_k × a_{k+32}
+		__m512i x = _mm512_mulhi_epu16(_mm512_slli_epi16(s0, 5), s1);	// x_k = a_k a_{k+32}
 		x = _mm512_min_epi16(x, _mm512_set1_epi16(127));
 		_mm512_store_si512((void *) xs, x);
 		return nnue_round_net(N, nnue_head_simd(xs, 32, H));
@@ -435,12 +439,12 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 			s0 = _mm512_add_epi16(s0, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) (ft + ((size_t) N->row_base[i] + u[i]) * 32))));
 			s1 = _mm512_add_epi16(s1, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) (ft + ((size_t) N->row_base[i + 1] + u[i + 1]) * 32))));
 		}
-		__m512i s = _mm512_add_epi16(s0, s1);	// |s| <= 64 * 128：int16 に収まる
+		__m512i s = _mm512_add_epi16(s0, s1);	// |s| <= 64 * 128: fits int16
 		s = _mm512_min_epi16(_mm512_max_epi16(s, _mm512_set1_epi16(-4095)), _mm512_set1_epi16(4095));
-		s = _mm512_adds_epi16(_mm512_slli_epi16(s, 3), _mm512_load_si512((const void *) N->ft_bias));	// 飽和しても 0〜512 に切れば同じ
+		s = _mm512_adds_epi16(_mm512_slli_epi16(s, 3), _mm512_load_si512((const void *) N->ft_bias));	// (a saturated value is clipped to 0..512 all the same)
 		s = _mm512_min_epi16(_mm512_max_epi16(s, _mm512_setzero_si512()), _mm512_set1_epi16(512));
 		const __m256i lo = _mm512_castsi512_si256(s), hi = _mm512_extracti64x4_epi64(s, 1);
-		// (a × b) >> 11 = ((a << 5) × b) >> 16（a << 5 <= 16384）
+		// (a b) >> 11 = ((a << 5) b) >> 16 (a << 5 <= 16384)
 		__m256i x = _mm256_mulhi_epu16(_mm256_slli_epi16(lo, 5), hi);
 		x = _mm256_min_epi16(x, _mm256_set1_epi16(127));
 		_mm256_store_si256((__m256i *) xs, x);
@@ -464,7 +468,7 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 	}
 }
 #elif defined(__AVX2__)
-/** 隠れの層と出力（AVX2）：16 の隠れを 8 ずつ 2 つの ymm で */
+/** Hidden layer and output (AVX2): the 16 hidden values in two ymm */
 static inline int nnue_head_simd(const short *xs, const int K, const NnueHead *H)
 {
 	__m256i t0 = _mm256_loadu_si256((const __m256i *) H->l1_b), t1 = _mm256_loadu_si256((const __m256i *) (H->l1_b + 8));
@@ -491,7 +495,7 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 	alignas(64) short xs[NNUE_MAX_K];
 	const signed char *ft = N->ft;
 	const __m256i lo4095 = _mm256_set1_epi16(-4095), hi4095 = _mm256_set1_epi16(4095), zero = _mm256_setzero_si256(), c512 = _mm256_set1_epi16(512);
-	if (N->W == 64) {	// 12/18 nnw64：16 ずつ 4 つの ymm（j 0..15、16..31、32..47、48..63）
+	if (N->W == 64) {	// four ymm of 16 values
 		__m256i s[4] = {zero, zero, zero, zero};
 		for (int i = 0; i < 64; ++i) {
 			const signed char *r = ft + ((size_t) N->row_base[i] + u[i]) * 64;
@@ -553,7 +557,7 @@ int nnue_residual(const Eval *leaf, const int leaf_empties)
 	return nnue_forward_fast(N, u, hd);
 }
 
-/** 確かめ用：u と、丸める前の o（1/8192 石）をスカラーの参照で */
+/** For checks: u, and the output o before its rounding (1/8192 disc), by the reference */
 int nnue_debug(const Eval *leaf, const int leaf_empties, unsigned short *u)
 {
 	nnue_inputs(leaf, leaf_empties, u);
@@ -593,15 +597,16 @@ int nnue_residual_ref(const Eval *leaf, const int leaf_empties)
 }
 
 /**
- * 参照と速い版の突き合わせ（-nnue-selftest n）。
- * 1) 初期局面から乱数で打ち進めた n 局面（手数は網の範囲を一様に）：eval_set の特徴から両方で残差を求めて比べる。
- * 2) 64 枠の番号を 0〜59,048 の乱数にした n 組：全部の行に当たる。
+ * @brief Compare the reference with the SIMD version (-nnue-selftest n).
+ * 1) n positions of random games from the start, at the plies of the network.
+ * 2) n sets of random indices of the 64 slots (every row may be read).
+ * @return number of differences (-1: no network).
  */
 long long nnue_selftest(const int n)
 {
-	if (!NNUE_LOADED) { printf("nnue-selftest: 網が読めていない\n"); return -1; }
+	if (!NNUE_LOADED) { printf("nnue-selftest: no network is loaded\n"); return -1; }
 	long long all_bad = 0;
-	for (int net = 0; net < 2; ++net) {	// 12/18 nnlo：読めている網ごとに
+	for (int net = 0; net < 2; ++net) {	// each network
 		const NnueNet *N = NNUE_NET + net;
 		if (!N->loaded) continue;
 		unsigned long long r = 0x9e3779b97f4a7c15ULL;
@@ -634,9 +639,9 @@ long long nnue_selftest(const int n)
 			alignas(64) unsigned short u[64];
 			nnue_inputs(&e, e.n_empties, u);
 			const int fast = nnue_forward_fast(N, u, ply - N->first_ply), ref = nnue_forward_ref(N, u, ply - N->first_ply);
-			if (fast != ref) { if (bad < 10) printf("nnue-selftest: 網 %d、局面 %d（手数 %d）：速い版 %d、参照 %d\n", net + 1, t, ply, fast, ref); ++bad; }
-			if (NNUE_PLY_NET[ply] == N && nnue_residual(&e, e.n_empties) != fast) {	// 葉で使う道（手数で網を選ぶ）も同じ値か
-				if (bad < 10) printf("nnue-selftest: 網 %d、局面 %d（手数 %d）：葉の道の値が違う\n", net + 1, t, ply);
+			if (fast != ref) { if (bad < 10) printf("nnue-selftest: network %d, position %d (ply %d): fast %d, reference %d\n", net + 1, t, ply, fast, ref); ++bad; }
+			if (NNUE_PLY_NET[ply] == N && nnue_residual(&e, e.n_empties) != fast) {	// the way of the leaves (network by ply)
+				if (bad < 10) printf("nnue-selftest: network %d, position %d (ply %d): another value at the leaves\n", net + 1, t, ply);
 				++bad;
 			}
 			if (ref) ++nonzero;
@@ -649,14 +654,14 @@ long long nnue_selftest(const int n)
 			for (int i = 0; i < 64; ++i) u[i] = (unsigned short) (rnd() % NNUE_TABLE_ROWS);
 			const int hd = (int) (rnd() % N->n_heads);
 			const int fast = nnue_forward_fast(N, u, hd), ref = nnue_forward_ref(N, u, hd);
-			if (fast != ref) { if (bad2 < 10) printf("nnue-selftest: 網 %d、乱数の番号 %d（頭 %d）：速い版 %d、参照 %d\n", net + 1, t, hd, fast, ref); ++bad2; }
+			if (fast != ref) { if (bad2 < 10) printf("nnue-selftest: network %d, random indices %d (head %d): fast %d, reference %d\n", net + 1, t, hd, fast, ref); ++bad2; }
 			if (ref) ++nonzero2;
 		}
-		printf("nnue-selftest: 網 %d（%s、W=%d、手数 %d〜%d、%s、scale %d、表 2 %s）\n", net + 1, N->file, N->W, N->first_ply, N->first_ply + N->n_heads - 1,
-			NNUE_PLY_PRE[N->first_ply] ? "表の前に足す" : "表の後に足す", N->scale, N->tilt2_fnv ? "あり" : "なし");
-		printf("nnue-selftest: 局面 %lld 個：食い違い %lld、残差が 0 でない %lld、|残差| の平均 %.2f（1/128 石）\n",
+		printf("nnue-selftest: network %d (%s, width %d, plies %d to %d, %s, scale %d, second tilt table: %s)\n", net + 1, N->file, N->W, N->first_ply, N->first_ply + N->n_heads - 1,
+			NNUE_PLY_PRE[N->first_ply] ? "added before the tilt table" : "added after the tilt table", N->scale, N->tilt2_fnv ? "yes" : "no");
+		printf("nnue-selftest: %lld positions: %lld differences, %lld residuals not 0, mean |residual| %.2f (1/128 disc)\n",
 			n_pos, bad, nonzero, n_pos ? (double) sum_abs / n_pos : 0.0);
-		printf("nnue-selftest: 乱数の番号 %d 組：食い違い %lld、残差が 0 でない %lld\n", n, bad2, nonzero2);
+		printf("nnue-selftest: %d sets of random indices: %lld differences, %lld residuals not 0\n", n, bad2, nonzero2);
 		all_bad += bad + bad2;
 	}
 	return all_bad;
@@ -665,9 +670,9 @@ long long nnue_selftest(const int n)
 static void nnue_print_stats(void)
 {
 	const NnueStats *s = &NNUE_STATS;
-	fprintf(stderr, "nnue-stats: 葉 %llu、網の手数の葉 %llu、門を通り網を動かした葉 %llu（範囲の葉の %.2f%%、全部の葉の %.2f%%）\n",
+	fprintf(stderr, "nnue-stats: %llu leaves, %llu at the plies of a network, %llu network runs (%.2f%% of the leaves at these plies, %.2f%% of all)\n",
 		s->leaves, s->in_ply, s->passed, s->in_ply ? 100.0 * s->passed / s->in_ply : 0.0, s->leaves ? 100.0 * s->passed / s->leaves : 0.0);
-	fprintf(stderr, "nnue-stats: C ごとに門を通る範囲の葉の割合（同じ木での見込み。C は石）：");
+	fprintf(stderr, "nnue-stats: part of the leaves at these plies within C discs of the window (same tree):");
 	unsigned long long c = 0;
 	for (int d = 0; d <= 32; ++d) {
 		c += s->dist[d];
@@ -675,19 +680,19 @@ static void nnue_print_stats(void)
 			fprintf(stderr, " C=%d %.2f%%", d, s->in_ply ? 100.0 * c / s->in_ply : 0.0);
 	}
 	fprintf(stderr, "\n");
-	fprintf(stderr, "nnue-stats: 葉の手数\t網の道の葉\t網を動かした葉\t網の外の道の search_eval_1 の葉\tsearch_eval_0\n");
+	fprintf(stderr, "nnue-stats: ply\tleaves of the search\tnetwork runs\tother leaves of search_eval_1\tsearch_eval_0\n");
 	for (int p = 0; p <= 60; ++p) {
 		const unsigned long long *b = s->by_ply[p];
 		if (b[0] || b[1] || b[2] || b[3]) fprintf(stderr, "nnue-stats: %d\t%llu\t%llu\t%llu\t%llu\n", p, b[0], b[1], b[2], b[3]);
 	}
-	// 12/18 nnlo：手数の帯ごとの合計（網の道の葉・網を動かした葉）
-	static const int band[][2] = {{0, 23}, {24, 35}, {36, 53}, {54, 60}};
+
+	static const int band[][2] = {{0, 17}, {18, 35}, {36, 53}, {54, 60}};
 	for (const auto &bd : band) {
 		unsigned long long l = 0, r = 0;
 		for (int p = bd[0]; p <= bd[1]; ++p) { l += s->by_ply[p][0]; r += s->by_ply[p][1]; }
 		const NnueNet *N = NNUE_PLY_NET[bd[0]];
-		fprintf(stderr, "nnue-stats: 手数 %d〜%d：網の道の葉 %llu、網を動かした葉 %llu（%s）\n", bd[0], bd[1], l, r,
-			N == NNUE_NET + 1 ? "2 つ目の網" : N == NNUE_NET + 0 ? "1 つ目の網" : "網なし");
+		fprintf(stderr, "nnue-stats: plies %d to %d: %llu leaves of the search, %llu network runs (%s)\n", bd[0], bd[1], l, r,
+			N == NNUE_NET + 1 ? "-nnue-lo" : N == NNUE_NET + 0 ? "-nnue" : "no network");
 	}
 }
 
