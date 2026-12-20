@@ -118,6 +118,10 @@ typedef struct {
 	bool pc_dev_root;                     /**< probcut: count the moves of the root after the first one as off the PV */
 	double pc_mob[3][3];                  /**< probcut: factor a + b log(own moves) + c log(opponent moves) for up to 34, 46 and 60 empties, off with 0,0,0 */
 	bool pc_gate;                         /**< probcut: the evaluation decides whether a shallow search is tried (false: always tried, to count) */
+	bool pc_tt;                           /**< 12/19 nnpc：置換表の項目だけで MPC の下読みの結論が決まる時は下読みをしない（既定 off） */
+	bool pc_nn;                           /**< 12/19 nnpc：MPC の門の評価に NNUE（門の閾値から nnue-lazy 石以内の時、既定 off） */
+	double pc_r_nn;                       /**< 12/19 nnpc：両方の葉が NNUE の手数の対（終盤は下読みの葉）の MPC の幅の倍率（既定 1） */
+	double pc_r_x;                        /**< 12/19 nnpc：下読みの葉は網の外・深い葉は網の中の中盤の対の幅の倍率（既定 1） */
 	/* 12/18 枝 mpc：既定では土台（5c969e1）と節点まで同じ */
 	char *pc_file;                        /**< probcut：係数のファイル（NULL・auto：重みの隣の <eval>.mpc があれば読む、off：読まない、他：その名） */
 	double pc_ul[4];                      /**< probcut：中盤の上側・下側、終盤の上側・下側の幅の倍率（0：ファイルの値、無ければ 1） */

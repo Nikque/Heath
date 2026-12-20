@@ -86,7 +86,7 @@ Options options = {
 	.sort_eval_shift = {1, 0, 0}, .sort_min_depth = 7,
 	.split_probe = true,
 	.pc_r = 1.0, .pc_slope = 1.3, .pc_slope_limit = 12, .pc_slope_min = 0, .pc_end = {0.0}, .pc_dev_d0 = 2, .pc_dev_k = 0.04, .pc_dev_fmin = 0.75, .pc_dev_root = true,
-	.pc_mob = {{2.219, -0.184, -0.350}}, .pc_gate = true,
+	.pc_mob = {{2.219, -0.184, -0.350}}, .pc_gate = true, .pc_tt = false, .pc_nn = false, .pc_r_nn = 1.0, .pc_r_x = 1.0,
 	.pc_file = NULL, .pc_ul = {0.0, 0.0, 0.0, 0.0}, .pc_static_z = 0.0, .pc_static_maxsel = 2, // 12/18 枝 mpc
 	.lmr = 0,
 	.lazy = LAZY_AUTO, .lazy_min = 16, // (lazy auto: the default of Heath)
@@ -154,6 +154,10 @@ void options_usage(void)
 		"  -nnue-end <on/sel/off>        sel: no network in the searches to the end at 100%; off: nor at any selectivity (on).\n"
 		"  -nnue-stats <on/off>          print the counts of the leaves and of the network runs (1 thread; off).\n"
 		"  -pc-r <x>                     probcut: factor of the margins (1).\n"
+		"  -pc-tt <on/off>               probcut: no shallow search when the hash table decides it (off).\n"
+		"  -pc-nn <on/off>               probcut: the residual network in the evaluation of the gate (off).\n"
+		"  -pc-r-nn <x>                  probcut: factor of the margins where both leaves have the network (1).\n"
+		"  -pc-r-x <x>                   probcut: factor of the margins from leaves without to leaves with the network (1).\n"
 		"  -pc-end <x|e:x,...>           probcut: factor of the searches to the end, by empties (0.85).\n"
 		"  -pc-slope <a[,limit[,min]]>   probcut: slope of the searches to the end against their probes (1.3,12).\n"
 		"  -pc-dev-root <on/off>         probcut: the later moves of the root are off the principal variation (on).\n"
@@ -483,6 +487,10 @@ int options_read(const char *option, const char *value)
 		else if (string_is(option, "pc-end")) option_pc_end(option, value, options.pc_end);
 		else if (string_is(option, "pc-slope")) option_pc_slope(option, value);
 		else if (string_is(option, "pc-gate")) option_boolean(option, value, &options.pc_gate);
+		else if (string_is(option, "pc-tt")) option_boolean(option, value, &options.pc_tt);	// 12/19 nnpc
+		else if (string_is(option, "pc-nn")) option_boolean(option, value, &options.pc_nn);
+		else if (string_is(option, "pc-r-nn")) parse_real(value, &options.pc_r_nn);
+		else if (string_is(option, "pc-r-x")) parse_real(value, &options.pc_r_x);
 		else if (string_is(option, "pc-file")) option_string(&options.pc_file, value);
 		else if (string_is(option, "pc-ul")) option_pc_ul(option, value);
 		else if (string_is(option, "pc-static-end")) option_pc_static(option, value);
@@ -799,6 +807,8 @@ void options_bound(void)
 	options.time_ext_max = MIN(4.0, MAX(1.0, options.time_ext_max));
 	options.time_ext_h = MIN(2.0, MAX(0.0, options.time_ext_h));
 	options.pc_r = MIN(10.0, MAX(0.1, options.pc_r));
+	options.pc_r_nn = MIN(10.0, MAX(0.1, options.pc_r_nn));	// 12/19 nnpc
+	options.pc_r_x = MIN(10.0, MAX(0.1, options.pc_r_x));
 	options.pc_dev_fmin = MIN(1.0, MAX(0.1, options.pc_dev_fmin));
 
 	BOUND(options.alpha, SCORE_MIN, SCORE_MAX, "alpha");
