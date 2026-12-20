@@ -153,9 +153,11 @@ unsigned long long get_moves_mmx(const unsigned long long P_, const unsigned lon
 	flip = _m_por(flip, _m_pand(pre, _m_psrlqi(flip, 18)));
 	M = _m_por(M, _m_psrlqi(flip, 9));
 
-	movesL |= _m_to_int(M);
-	movesH |= _m_to_int(_m_punpckhdq(M, M));
+	union { __m64 v; unsigned int i[2]; } moves;
+	moves.v = M;
 	_mm_empty();
+	movesL |= moves.i[0];	// (read from memory as integers: MSVC moves the MMX instructions of _m_to_int(M) after _mm_empty())
+	movesH |= moves.i[1];
 	return (((unsigned long long) movesH << 32) | movesL) & ~(P_|O_);	// mask with empties
 }
 
