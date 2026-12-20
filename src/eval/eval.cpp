@@ -1748,34 +1748,10 @@ void eval_update_leaf(int x, unsigned long long f, Eval *eval_out, const Eval *e
 #if EVAL_SLOTS > 48
 void eval_pass(Eval *eval)
 {
-	int i;
-
-	for (i =  0; i <  4; ++i)	// the shape in place of c9 and d6
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[11]];
-	for (i =  4; i < 12; ++i)	// 10
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i]];
-	for (i = 12; i < 16; ++i)	// the shape in place of s101
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[10]];
-	for (i = 16; i < 20; ++i)	// the shape in place of l2
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[6]];
-	for (i = 20; i < 24; ++i)	// u1 in place of l3
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[8]];
-	for (i = 24; i < 28; ++i)	// the shape in place of l4
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[9]];
-	for (i = 28; i < 30; ++i)	// the shape in place of d8 (2 images)
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[7]];
-	for (i = 30; i < 34; ++i)	// the shape in place of d7
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[12]];
-	for (i = 34; i < 38; ++i)	// the same shape
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[11]];
-	for (i = 38; i < 46; ++i)	// the shape in place of d5 and d4
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[5]];
-#if EVAL_SLOTS > 48
-	for (i = 48; i < 64; ++i)	// 9 or 10
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[(i - 48) >> 2]];
-	for (i = 46; i < 48; ++i)
-		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] + EVAL_X_BASE[4]];
-#endif
+	// All 64 slots are 10-square patterns (EVAL_X_BASE[0..12] == 0).
+	unsigned short *f = eval->feature.us;
+	for (int i = 0; i < 64; ++i)
+		f[i] = OPPONENT_FEATURE[f[i]];
 }
 #else
 void eval_pass(Eval *eval)

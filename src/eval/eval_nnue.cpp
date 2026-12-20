@@ -49,11 +49,12 @@ static const unsigned char NNUE_SLOT_TABLE[64] = {
 };
 
 typedef struct NnueHead {
+	alignas(64) signed char l1_quad[NNUE_MAX_K / 4][NNUE_H * 4];	/**< [q][4h + e] = l1_w[h][4q + e] (order of vpmaddubsw) */
 	alignas(64) short l1_pair[NNUE_MAX_K / 2][NNUE_H * 2];	/**< [g][2h + e] = l1_w[h][2g + e] (copy in the order of the SIMD madd) */
 	alignas(64) int out_w32[NNUE_H];	/**< copy of out_w as int32 */
 	signed char l1_w[NNUE_H][NNUE_MAX_K];	/**< 1/64 */
 	int l1_b[NNUE_H];	/**< 1/8192 */
-	short out_w[NNUE_H];	/**< 1/64 */
+	alignas(32) short out_w[NNUE_H];	/**< 1/64 */
 	int out_b;	/**< 1/8192 disc */
 } NnueHead;
 
@@ -293,6 +294,8 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 			H->l1_pair[g][2 * j] = H->l1_w[j][2 * g];
 			H->l1_pair[g][2 * j + 1] = H->l1_w[j][2 * g + 1];
 		}
+		for (int q = 0; q < K / 4; ++q) for (int j = 0; j < NNUE_H; ++j)
+			for (int e = 0; e < 4; ++e) H->l1_quad[q][4 * j + e] = H->l1_w[j][4 * q + e];
 		for (int j = 0; j < NNUE_H; ++j) H->out_w32[j] = H->out_w[j];
 	}
 	char tail[4];
@@ -359,15 +362,28 @@ void nnue_open(const char *eval_file)
 	nnue_rebuild_ply();	// (also when both networks stay loaded: eval_tilt_open() has read the tables again, at another address)
 }
 
-/** The inputs u, seen from the player, from the features of a leaf */
-static inline void nnue_inputs(const Eval *leaf, const int leaf_empties, unsigned short *u)
+/** The inputs u, seen from the player, from the features of a leaf (returns leaf->feature.us directly when even) */
+static inline const unsigned short *nnue_inputs_ptr(const Eval *leaf, const int leaf_empties, unsigned short *u)
 {
 	if (leaf_empties & 1) {
+#if EVAL_SLOTS > 48
+		const unsigned short *f = leaf->feature.us;
+		for (int i = 0; i < 64; ++i) u[i] = OPPONENT_FEATURE[f[i]];
+#else
 		Eval e;
 		e.feature = leaf->feature;
 		eval_pass(&e);
 		memcpy(u, e.feature.us, 64 * sizeof (unsigned short));
-	} else memcpy(u, leaf->feature.us, 64 * sizeof (unsigned short));
+#endif
+		return u;
+	}
+	return leaf->feature.us;
+}
+
+static inline void nnue_inputs(const Eval *leaf, const int leaf_empties, unsigned short *u)
+{
+	const unsigned short *p = nnue_inputs_ptr(leaf, leaf_empties, u);
+	if (p != u) memcpy(u, p, 64 * sizeof (unsigned short));
 }
 
 /** 1/8192 disc to 1/128 disc (halves away from 0) */
@@ -414,22 +430,55 @@ static int nnue_forward_ref(const NnueNet *N, const unsigned short *u, const int
 }
 
 #if defined(__AVX512F__) && defined(__AVX512BW__)
-/** Hidden layer and output (AVX-512): xs holds the K values x as int16 (K/2 pairs) */
-static inline int nnue_head_simd(const short *xs, const int K, const NnueHead *H)
+/** Hidden layer and output (AVX-512): xb holds K values x in [0, 127] as uint8 (K/4 quads, no store-to-load stall) */
+static inline int nnue_head_simd_u8(const __m256i xb, const int K, const NnueHead *H)
 {
-	__m512i t = _mm512_loadu_si512((const void *) H->l1_b);
-	const int *xp = (const int *) xs;
-	for (int g = 0; g < K / 2; ++g)
-		t = _mm512_add_epi32(t, _mm512_madd_epi16(_mm512_set1_epi32(xp[g]), _mm512_load_si512((const void *) H->l1_pair[g])));
-	__m512i z = _mm512_srai_epi32(t, 6);
-	z = _mm512_min_epi32(_mm512_max_epi32(z, _mm512_setzero_si512()), _mm512_set1_epi32(127));
-	return H->out_b + _mm512_reduce_add_epi32(_mm512_mullo_epi32(z, _mm512_load_si512((const void *) H->out_w32)));
+	const __m512i ones = _mm512_set1_epi16(1);
+	const __m512i v0 = _mm512_broadcast_i32x4(_mm256_castsi256_si128(xb));
+	__m512i t0 = _mm512_add_epi32(_mm512_loadu_si512((const void *) H->l1_b),
+		_mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, 0x00), _mm512_load_si512((const void *) H->l1_quad[0])), ones));
+	__m512i t1 = _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, 0x55), _mm512_load_si512((const void *) H->l1_quad[1])), ones);
+	__m512i t;
+	if (K >= 16) {
+		__m512i t2 = _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, 0xAA), _mm512_load_si512((const void *) H->l1_quad[2])), ones);
+		__m512i t3 = _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, 0xFF), _mm512_load_si512((const void *) H->l1_quad[3])), ones);
+		if (K == 32) {
+			const __m512i v1 = _mm512_broadcast_i32x4(_mm256_extracti128_si256(xb, 1));
+			t0 = _mm512_add_epi32(t0, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, 0x00), _mm512_load_si512((const void *) H->l1_quad[4])), ones));
+			t1 = _mm512_add_epi32(t1, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, 0x55), _mm512_load_si512((const void *) H->l1_quad[5])), ones));
+			t2 = _mm512_add_epi32(t2, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, 0xAA), _mm512_load_si512((const void *) H->l1_quad[6])), ones));
+			t3 = _mm512_add_epi32(t3, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, 0xFF), _mm512_load_si512((const void *) H->l1_quad[7])), ones));
+		}
+		t = _mm512_add_epi32(_mm512_add_epi32(t0, t1), _mm512_add_epi32(t2, t3));
+	} else {
+		t = _mm512_add_epi32(t0, t1);
+	}
+	__m512i z = _mm512_min_epi32(_mm512_max_epi32(_mm512_srai_epi32(t, 6), _mm512_setzero_si512()), _mm512_set1_epi32(127));
+	const __m256i z16 = _mm512_cvtepi32_epi16(z);
+	const __m256i prod = _mm256_madd_epi16(z16, _mm256_load_si256((const __m256i *) H->out_w));
+	__m128i r = _mm_add_epi32(_mm256_castsi256_si128(prod), _mm256_extracti128_si256(prod, 1));
+	r = _mm_add_epi32(r, _mm_unpackhi_epi64(r, r));
+	r = _mm_add_epi32(r, _mm_shuffle_epi32(r, 0xb1));
+	return H->out_b + _mm_cvtsi128_si32(r);
+}
+
+static inline int nnue_finish_64(const NnueNet *N, __m512i s0, __m512i s1, const NnueHead *H)
+{
+	const __m512i lo4095 = _mm512_set1_epi16(-4095), hi4095 = _mm512_set1_epi16(4095), zero = _mm512_setzero_si512(), c512 = _mm512_set1_epi16(512);
+	s0 = _mm512_min_epi16(_mm512_max_epi16(s0, lo4095), hi4095);
+	s1 = _mm512_min_epi16(_mm512_max_epi16(s1, lo4095), hi4095);
+	s0 = _mm512_adds_epi16(_mm512_slli_epi16(s0, 3), _mm512_load_si512((const void *) N->ft_bias));
+	s1 = _mm512_adds_epi16(_mm512_slli_epi16(s1, 3), _mm512_load_si512((const void *) (N->ft_bias + 32)));
+	s0 = _mm512_min_epi16(_mm512_max_epi16(s0, zero), c512);
+	s1 = _mm512_min_epi16(_mm512_max_epi16(s1, zero), c512);
+	__m512i x = _mm512_mulhi_epu16(_mm512_slli_epi16(s0, 5), s1);	// x_k = a_k a_{k+32}
+	x = _mm512_min_epi16(x, _mm512_set1_epi16(127));
+	return nnue_round_net(N, nnue_head_simd_u8(_mm512_cvtepi16_epi8(x), 32, H));
 }
 
 static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const int hd)
 {
 	const NnueHead *H = N->head + hd;
-	alignas(64) short xs[NNUE_MAX_K];
 	if (N->W == 64) {	// a row is a cache line: its two halves in two zmm
 		const signed char *ft = N->ft;
 		__m512i s0 = _mm512_setzero_si512(), s1 = _mm512_setzero_si512();
@@ -438,17 +487,7 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 			s0 = _mm512_add_epi16(s0, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) r)));
 			s1 = _mm512_add_epi16(s1, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i *) (r + 32))));
 		}
-		const __m512i lo4095 = _mm512_set1_epi16(-4095), hi4095 = _mm512_set1_epi16(4095), zero = _mm512_setzero_si512(), c512 = _mm512_set1_epi16(512);
-		s0 = _mm512_min_epi16(_mm512_max_epi16(s0, lo4095), hi4095);
-		s1 = _mm512_min_epi16(_mm512_max_epi16(s1, lo4095), hi4095);
-		s0 = _mm512_adds_epi16(_mm512_slli_epi16(s0, 3), _mm512_load_si512((const void *) N->ft_bias));
-		s1 = _mm512_adds_epi16(_mm512_slli_epi16(s1, 3), _mm512_load_si512((const void *) (N->ft_bias + 32)));
-		s0 = _mm512_min_epi16(_mm512_max_epi16(s0, zero), c512);
-		s1 = _mm512_min_epi16(_mm512_max_epi16(s1, zero), c512);
-		__m512i x = _mm512_mulhi_epu16(_mm512_slli_epi16(s0, 5), s1);	// x_k = a_k a_{k+32}
-		x = _mm512_min_epi16(x, _mm512_set1_epi16(127));
-		_mm512_store_si512((void *) xs, x);
-		return nnue_round_net(N, nnue_head_simd(xs, 32, H));
+		return nnue_finish_64(N, s0, s1, H);
 	} else if (N->W == 32) {
 		const signed char *ft = N->ft;
 		__m512i s0 = _mm512_setzero_si512(), s1 = _mm512_setzero_si512();
@@ -464,8 +503,7 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 		// (a b) >> 11 = ((a << 5) b) >> 16 (a << 5 <= 16384)
 		__m256i x = _mm256_mulhi_epu16(_mm256_slli_epi16(lo, 5), hi);
 		x = _mm256_min_epi16(x, _mm256_set1_epi16(127));
-		_mm256_store_si256((__m256i *) xs, x);
-		return nnue_round_net(N, nnue_head_simd(xs, 16, H));
+		return nnue_round_net(N, nnue_head_simd_u8(_mm512_cvtepi16_epi8(_mm512_castsi256_si512(x)), 16, H));
 	} else {	// W = 16
 		const signed char *ft = N->ft;
 		__m256i s0 = _mm256_setzero_si256(), s1 = _mm256_setzero_si256();
@@ -480,53 +518,82 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 		const __m128i lo = _mm256_castsi256_si128(s), hi = _mm256_extracti128_si256(s, 1);
 		__m128i x = _mm_mulhi_epu16(_mm_slli_epi16(lo, 5), hi);
 		x = _mm_min_epi16(x, _mm_set1_epi16(127));
-		_mm_store_si128((__m128i *) xs, x);
-		return nnue_round_net(N, nnue_head_simd(xs, 8, H));
+		return nnue_round_net(N, nnue_head_simd_u8(_mm512_cvtepi16_epi8(_mm512_castsi128_si512(x)), 8, H));
 	}
 }
 #elif defined(__AVX2__)
-/** Hidden layer and output (AVX2): the 16 hidden values in two ymm */
-static inline int nnue_head_simd(const short *xs, const int K, const NnueHead *H)
+/** Hidden layer and output (AVX2): xb holds K values x in [0, 127] as uint8 (K/4 quads, no store-to-load stall) */
+static inline int nnue_head_simd_u8(const __m256i xb, const int K, const NnueHead *H)
 {
-	__m256i t0 = _mm256_loadu_si256((const __m256i *) H->l1_b), t1 = _mm256_loadu_si256((const __m256i *) (H->l1_b + 8));
-	const int *xp = (const int *) xs;
-	for (int g = 0; g < K / 2; ++g) {
-		const __m256i b = _mm256_set1_epi32(xp[g]);
-		t0 = _mm256_add_epi32(t0, _mm256_madd_epi16(b, _mm256_load_si256((const __m256i *) H->l1_pair[g])));
-		t1 = _mm256_add_epi32(t1, _mm256_madd_epi16(b, _mm256_load_si256((const __m256i *) (H->l1_pair[g] + 16))));
+	const __m256i ones = _mm256_set1_epi16(1);
+	const __m256i v0 = _mm256_broadcastsi128_si256(_mm256_castsi256_si128(xb));
+	const __m256i b0 = _mm256_shuffle_epi32(v0, 0x00), b1 = _mm256_shuffle_epi32(v0, 0x55);
+	__m256i t0a = _mm256_add_epi32(_mm256_loadu_si256((const __m256i *) H->l1_b),
+		_mm256_madd_epi16(_mm256_maddubs_epi16(b0, _mm256_load_si256((const __m256i *) H->l1_quad[0])), ones));
+	__m256i t1a = _mm256_add_epi32(_mm256_loadu_si256((const __m256i *) (H->l1_b + 8)),
+		_mm256_madd_epi16(_mm256_maddubs_epi16(b0, _mm256_load_si256((const __m256i *) (H->l1_quad[0] + 32))), ones));
+	__m256i t0b = _mm256_madd_epi16(_mm256_maddubs_epi16(b1, _mm256_load_si256((const __m256i *) H->l1_quad[1])), ones);
+	__m256i t1b = _mm256_madd_epi16(_mm256_maddubs_epi16(b1, _mm256_load_si256((const __m256i *) (H->l1_quad[1] + 32))), ones);
+	if (K >= 16) {
+		const __m256i b2 = _mm256_shuffle_epi32(v0, 0xAA), b3 = _mm256_shuffle_epi32(v0, 0xFF);
+		t0a = _mm256_add_epi32(t0a, _mm256_madd_epi16(_mm256_maddubs_epi16(b2, _mm256_load_si256((const __m256i *) H->l1_quad[2])), ones));
+		t1a = _mm256_add_epi32(t1a, _mm256_madd_epi16(_mm256_maddubs_epi16(b2, _mm256_load_si256((const __m256i *) (H->l1_quad[2] + 32))), ones));
+		t0b = _mm256_add_epi32(t0b, _mm256_madd_epi16(_mm256_maddubs_epi16(b3, _mm256_load_si256((const __m256i *) H->l1_quad[3])), ones));
+		t1b = _mm256_add_epi32(t1b, _mm256_madd_epi16(_mm256_maddubs_epi16(b3, _mm256_load_si256((const __m256i *) (H->l1_quad[3] + 32))), ones));
+		if (K == 32) {
+			const __m256i v1 = _mm256_broadcastsi128_si256(_mm256_extracti128_si256(xb, 1));
+			const __m256i b4 = _mm256_shuffle_epi32(v1, 0x00), b5 = _mm256_shuffle_epi32(v1, 0x55);
+			const __m256i b6 = _mm256_shuffle_epi32(v1, 0xAA), b7 = _mm256_shuffle_epi32(v1, 0xFF);
+			t0a = _mm256_add_epi32(t0a, _mm256_madd_epi16(_mm256_maddubs_epi16(b4, _mm256_load_si256((const __m256i *) H->l1_quad[4])), ones));
+			t1a = _mm256_add_epi32(t1a, _mm256_madd_epi16(_mm256_maddubs_epi16(b4, _mm256_load_si256((const __m256i *) (H->l1_quad[4] + 32))), ones));
+			t0b = _mm256_add_epi32(t0b, _mm256_madd_epi16(_mm256_maddubs_epi16(b5, _mm256_load_si256((const __m256i *) H->l1_quad[5])), ones));
+			t1b = _mm256_add_epi32(t1b, _mm256_madd_epi16(_mm256_maddubs_epi16(b5, _mm256_load_si256((const __m256i *) (H->l1_quad[5] + 32))), ones));
+			t0a = _mm256_add_epi32(t0a, _mm256_madd_epi16(_mm256_maddubs_epi16(b6, _mm256_load_si256((const __m256i *) H->l1_quad[6])), ones));
+			t1a = _mm256_add_epi32(t1a, _mm256_madd_epi16(_mm256_maddubs_epi16(b6, _mm256_load_si256((const __m256i *) (H->l1_quad[6] + 32))), ones));
+			t0b = _mm256_add_epi32(t0b, _mm256_madd_epi16(_mm256_maddubs_epi16(b7, _mm256_load_si256((const __m256i *) H->l1_quad[7])), ones));
+			t1b = _mm256_add_epi32(t1b, _mm256_madd_epi16(_mm256_maddubs_epi16(b7, _mm256_load_si256((const __m256i *) (H->l1_quad[7] + 32))), ones));
+		}
 	}
+	const __m256i t0 = _mm256_add_epi32(t0a, t0b), t1 = _mm256_add_epi32(t1a, t1b);
 	const __m256i zero = _mm256_setzero_si256(), c127 = _mm256_set1_epi32(127);
 	__m256i z0 = _mm256_min_epi32(_mm256_max_epi32(_mm256_srai_epi32(t0, 6), zero), c127);
 	__m256i z1 = _mm256_min_epi32(_mm256_max_epi32(_mm256_srai_epi32(t1, 6), zero), c127);
-	__m256i o = _mm256_add_epi32(_mm256_mullo_epi32(z0, _mm256_load_si256((const __m256i *) H->out_w32)),
-		_mm256_mullo_epi32(z1, _mm256_load_si256((const __m256i *) (H->out_w32 + 8))));
+	const __m256i z16 = _mm256_permute4x64_epi64(_mm256_packs_epi32(z0, z1), 0xD8);
+	const __m256i o = _mm256_madd_epi16(z16, _mm256_load_si256((const __m256i *) H->out_w));
 	__m128i r = _mm_add_epi32(_mm256_castsi256_si128(o), _mm256_extracti128_si256(o, 1));
 	r = _mm_add_epi32(r, _mm_unpackhi_epi64(r, r));
 	r = _mm_add_epi32(r, _mm_shuffle_epi32(r, 0xb1));
 	return H->out_b + _mm_cvtsi128_si32(r);
 }
 
+static inline int nnue_finish_64(const NnueNet *N, __m256i s0, __m256i s1, __m256i s2, __m256i s3, const NnueHead *H)
+{
+	const __m256i lo4095 = _mm256_set1_epi16(-4095), hi4095 = _mm256_set1_epi16(4095), zero = _mm256_setzero_si256(), c512 = _mm256_set1_epi16(512), c127 = _mm256_set1_epi16(127);
+	s0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_adds_epi16(_mm256_slli_epi16(_mm256_min_epi16(_mm256_max_epi16(s0, lo4095), hi4095), 3), _mm256_load_si256((const __m256i *) (N->ft_bias + 0))), zero), c512);
+	s1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_adds_epi16(_mm256_slli_epi16(_mm256_min_epi16(_mm256_max_epi16(s1, lo4095), hi4095), 3), _mm256_load_si256((const __m256i *) (N->ft_bias + 16))), zero), c512);
+	s2 = _mm256_min_epi16(_mm256_max_epi16(_mm256_adds_epi16(_mm256_slli_epi16(_mm256_min_epi16(_mm256_max_epi16(s2, lo4095), hi4095), 3), _mm256_load_si256((const __m256i *) (N->ft_bias + 32))), zero), c512);
+	s3 = _mm256_min_epi16(_mm256_max_epi16(_mm256_adds_epi16(_mm256_slli_epi16(_mm256_min_epi16(_mm256_max_epi16(s3, lo4095), hi4095), 3), _mm256_load_si256((const __m256i *) (N->ft_bias + 48))), zero), c512);
+	const __m256i x0 = _mm256_min_epi16(_mm256_mulhi_epu16(_mm256_slli_epi16(s0, 5), s2), c127);
+	const __m256i x1 = _mm256_min_epi16(_mm256_mulhi_epu16(_mm256_slli_epi16(s1, 5), s3), c127);
+	const __m256i xb = _mm256_permute4x64_epi64(_mm256_packus_epi16(x0, x1), 0xD8);
+	return nnue_round_net(N, nnue_head_simd_u8(xb, 32, H));
+}
+
 static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const int hd)
 {
 	const NnueHead *H = N->head + hd;
-	alignas(64) short xs[NNUE_MAX_K];
 	const signed char *ft = N->ft;
 	const __m256i lo4095 = _mm256_set1_epi16(-4095), hi4095 = _mm256_set1_epi16(4095), zero = _mm256_setzero_si256(), c512 = _mm256_set1_epi16(512);
 	if (N->W == 64) {	// four ymm of 16 values
-		__m256i s[4] = {zero, zero, zero, zero};
+		__m256i s0 = zero, s1 = zero, s2 = zero, s3 = zero;
 		for (int i = 0; i < 64; ++i) {
 			const signed char *r = ft + ((size_t) N->row_base[i] + u[i]) * 64;
-			for (int q = 0; q < 4; ++q) s[q] = _mm256_add_epi16(s[q], _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 16 * q))));
+			s0 = _mm256_add_epi16(s0, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 0))));
+			s1 = _mm256_add_epi16(s1, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 16))));
+			s2 = _mm256_add_epi16(s2, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 32))));
+			s3 = _mm256_add_epi16(s3, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i *) (r + 48))));
 		}
-		for (int q = 0; q < 4; ++q) {
-			s[q] = _mm256_min_epi16(_mm256_max_epi16(s[q], lo4095), hi4095);
-			s[q] = _mm256_adds_epi16(_mm256_slli_epi16(s[q], 3), _mm256_load_si256((const __m256i *) (N->ft_bias + 16 * q)));
-			s[q] = _mm256_min_epi16(_mm256_max_epi16(s[q], zero), c512);
-		}
-		const __m256i c127 = _mm256_set1_epi16(127);
-		_mm256_store_si256((__m256i *) xs, _mm256_min_epi16(_mm256_mulhi_epu16(_mm256_slli_epi16(s[0], 5), s[2]), c127));
-		_mm256_store_si256((__m256i *) (xs + 16), _mm256_min_epi16(_mm256_mulhi_epu16(_mm256_slli_epi16(s[1], 5), s[3]), c127));
-		return nnue_round_net(N, nnue_head_simd(xs, 32, H));
+		return nnue_finish_64(N, s0, s1, s2, s3, H);
 	} else if (N->W == 32) {
 		__m256i s0 = zero, s1 = zero;
 		for (int i = 0; i < 64; ++i) {
@@ -542,8 +609,8 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 		s1 = _mm256_min_epi16(_mm256_max_epi16(s1, zero), c512);
 		__m256i x = _mm256_mulhi_epu16(_mm256_slli_epi16(s0, 5), s1);
 		x = _mm256_min_epi16(x, _mm256_set1_epi16(127));
-		_mm256_store_si256((__m256i *) xs, x);
-		return nnue_round_net(N, nnue_head_simd(xs, 16, H));
+		const __m256i xb = _mm256_permute4x64_epi64(_mm256_packus_epi16(x, zero), 0xD8);
+		return nnue_round_net(N, nnue_head_simd_u8(xb, 16, H));
 	} else {
 		__m256i s = zero;
 		for (int i = 0; i < 64; ++i)
@@ -553,8 +620,8 @@ static int nnue_forward_fast(const NnueNet *N, const unsigned short *u, const in
 		s = _mm256_min_epi16(_mm256_max_epi16(s, zero), c512);
 		__m128i x = _mm_mulhi_epu16(_mm_slli_epi16(_mm256_castsi256_si128(s), 5), _mm256_extracti128_si256(s, 1));
 		x = _mm_min_epi16(x, _mm_set1_epi16(127));
-		_mm_store_si128((__m128i *) xs, x);
-		return nnue_round_net(N, nnue_head_simd(xs, 8, H));
+		const __m256i xb = _mm256_castsi128_si256(_mm_packus_epi16(x, _mm_setzero_si128()));
+		return nnue_round_net(N, nnue_head_simd_u8(xb, 8, H));
 	}
 }
 #else
@@ -752,8 +819,8 @@ int nnue_residual(const Eval *leaf, const int leaf_empties)
 	if (N == nullptr) return 0;
 	const int hd = 60 - leaf_empties - N->first_ply;
 	alignas(64) unsigned short u[64];
-	nnue_inputs(leaf, leaf_empties, u);
-	return nnue_forward_fast(N, u, hd);
+	const unsigned short *up = nnue_inputs_ptr(leaf, leaf_empties, u);
+	return nnue_forward_fast(N, up, hd);
 }
 
 /** For checks: u, and the output o before its rounding (1/8192 disc), by the reference */
