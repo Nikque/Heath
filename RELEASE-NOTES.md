@@ -55,11 +55,13 @@ An update of v4.5.5-heath.24. The executables for processors without AVX2 run th
 
 | Executable | Midgame, level 18 | Exact solves (fforum-20-39) |
 |---|---|---|
-| `wEdax-x86-64-v4.exe` | (to be measured) | (to be measured) |
-| `wEdax-x86-64-v3.exe` | (to be measured) | (to be measured) |
-| `wEdax-x86-64.exe` | (to be measured) | (to be measured) |
-| `wEdax-x86-sse.exe` | (to be measured) | (to be measured) |
-| `wEdax-x86.exe` | (to be measured) | (to be measured) |
+| `wEdax-x86-64-v4.exe` | 0.93 | 1.01 |
+| `wEdax-x86-64-v3.exe` | 0.92 | 1.01 |
+| `wEdax-x86-64.exe` | 0.88 | 0.96 |
+| `wEdax-x86-sse.exe` | 0.84 | 0.97 |
+| `wEdax-x86.exe` | 0.34 | 0.78 |
+
+- The medians of 10 alternating runs against the released heath.24, with the same evaluation files and 1 thread. The node counts were all the same as heath.24. For `wEdax-x86-64-v4.exe` and `-v3.exe` the ratio of each run varied widely (0.82 to 1.13), so their midgame gain of 7 to 8% is not precise.
 
 - New setting `score-decimals` (`off` by default): with `on`, the lines of a search (`hint`, `-solve` and others) show the score of a midgame search with two decimals ([chapter 14 of the manual](manual/en/14-reference.md)).
   - Rounded, the score with decimals gives the whole score shown before. The search compares whole scores, so the decimals are only a guide within that whole score.

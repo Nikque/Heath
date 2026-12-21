@@ -10,13 +10,13 @@ Speed of the released v4.5.5-heath.24 and of the PGO builds of this version (one
 
 | Executable | 32 midgame positions, level 18 | Exact solves (fforum-20-39) |
 |---|---|---|
-| `wEdax-x86-64-v4.exe` | (to be measured) | (to be measured) |
-| `wEdax-x86-64-v3.exe` | (to be measured) | (to be measured) |
-| `wEdax-x86-64.exe` | (to be measured) | (to be measured) |
-| `wEdax-x86-sse.exe` | (to be measured) | (to be measured) |
-| `wEdax-x86.exe` | (to be measured) | (to be measured) |
+| `wEdax-x86-64-v4.exe` | 0.93 | 1.01 |
+| `wEdax-x86-64-v3.exe` | 0.92 | 1.01 |
+| `wEdax-x86-64.exe` | 0.88 | 0.96 |
+| `wEdax-x86-sse.exe` | 0.84 | 0.97 |
+| `wEdax-x86.exe` | 0.34 | 0.78 |
 
-- How it was measured, the number of runs and the state of the PC: (to be measured)
+- How it was measured, the number of runs and the state of the PC: the programs of the released heath.24 ZIP and PGO programs built from the source of this version (`26940e9`) were run one after the other, 10 times each, with the same evaluation files (the five files of heath.24), 1 thread and `-h 21`. The table gives the median of the ratios of the times. Four programs ran at the same time on separate physical cores; `wEdax-x86.exe` ran after them. Other work was running on the Windows PC. The node counts were all the same as heath.24. The ratio of each run varied widely for the midgame of `-v4` (0.82 to 1.13) and of `-v3` (0.83 to 1.05); for the midgame of `wEdax-x86-64.exe`, `wEdax-x86-sse.exe` and `wEdax-x86.exe` all 10 runs were below 1.
 
 Before and after the work on the speed (Windows, 64 slots):
 
@@ -91,9 +91,11 @@ The second initialization of the DLL (commit `3811706`):
 - Which of two moves differing only in the decimals is better was not checked.
 - With `on`, the node counts of 200 positions at levels 16, 18 and 21 were the same as with `off`.
 
+- The three DLLs (built with PGO from `b38def0`; the program source is the same as `26940e9`): 0 failures in the 292 API checks of `tests/libedax_test.c` for all three. They read `eval.dat` and its four files from a folder with a Japanese name, and the exact solve of 20 positions took 977,625,014 nodes, the same as heath.24. `libedax-x64-v4.dll` and the one of heath.24, run one after the other 4 times each on one logical CPU: the ratio of the times is 1.01.
+
 Evaluation data: the SHA-256 of `eval.dat` and of its four files are those of the ZIP of v4.5.5-heath.24 (checked in the records of the builds used for the comparisons).
 
-Not checked: whether the programs run correctly on a real processor without SSE2 and their speed there, a separate measurement of the lower memory use, the speed with 4 or more threads, the API tests of the three DLLs of this version, ThreadSanitizer, complete runs of GGS, GTP, Cassio and XBoard, whether the Android and ARM programs run correctly on devices and their speed, and the programs on macOS.
+Not checked: whether the programs run correctly on a real processor without SSE2 and their speed there, a separate measurement of the lower memory use, the speed with 4 or more threads, ThreadSanitizer, complete runs of GGS, GTP, Cassio and XBoard, whether the Android and ARM programs run correctly on devices and their speed, and the programs on macOS.
 
 ## v4.5.5-heath.24
 
