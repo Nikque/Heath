@@ -436,18 +436,18 @@ static inline int nnue_head_simd_u8(const __m256i xb, const int K, const NnueHea
 	const __m512i ones = _mm512_set1_epi16(1);
 	const __m512i v0 = _mm512_broadcast_i32x4(_mm256_castsi256_si128(xb));
 	__m512i t0 = _mm512_add_epi32(_mm512_loadu_si512((const void *) H->l1_b),
-		_mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, 0x00), _mm512_load_si512((const void *) H->l1_quad[0])), ones));
-	__m512i t1 = _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, 0x55), _mm512_load_si512((const void *) H->l1_quad[1])), ones);
+		_mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, (_MM_PERM_ENUM) 0x00), _mm512_load_si512((const void *) H->l1_quad[0])), ones));
+	__m512i t1 = _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, (_MM_PERM_ENUM) 0x55), _mm512_load_si512((const void *) H->l1_quad[1])), ones);
 	__m512i t;
 	if (K >= 16) {
-		__m512i t2 = _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, 0xAA), _mm512_load_si512((const void *) H->l1_quad[2])), ones);
-		__m512i t3 = _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, 0xFF), _mm512_load_si512((const void *) H->l1_quad[3])), ones);
+		__m512i t2 = _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, (_MM_PERM_ENUM) 0xAA), _mm512_load_si512((const void *) H->l1_quad[2])), ones);
+		__m512i t3 = _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v0, (_MM_PERM_ENUM) 0xFF), _mm512_load_si512((const void *) H->l1_quad[3])), ones);
 		if (K == 32) {
 			const __m512i v1 = _mm512_broadcast_i32x4(_mm256_extracti128_si256(xb, 1));
-			t0 = _mm512_add_epi32(t0, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, 0x00), _mm512_load_si512((const void *) H->l1_quad[4])), ones));
-			t1 = _mm512_add_epi32(t1, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, 0x55), _mm512_load_si512((const void *) H->l1_quad[5])), ones));
-			t2 = _mm512_add_epi32(t2, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, 0xAA), _mm512_load_si512((const void *) H->l1_quad[6])), ones));
-			t3 = _mm512_add_epi32(t3, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, 0xFF), _mm512_load_si512((const void *) H->l1_quad[7])), ones));
+			t0 = _mm512_add_epi32(t0, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, (_MM_PERM_ENUM) 0x00), _mm512_load_si512((const void *) H->l1_quad[4])), ones));
+			t1 = _mm512_add_epi32(t1, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, (_MM_PERM_ENUM) 0x55), _mm512_load_si512((const void *) H->l1_quad[5])), ones));
+			t2 = _mm512_add_epi32(t2, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, (_MM_PERM_ENUM) 0xAA), _mm512_load_si512((const void *) H->l1_quad[6])), ones));
+			t3 = _mm512_add_epi32(t3, _mm512_madd_epi16(_mm512_maddubs_epi16(_mm512_shuffle_epi32(v1, (_MM_PERM_ENUM) 0xFF), _mm512_load_si512((const void *) H->l1_quad[7])), ones));
 		}
 		t = _mm512_add_epi32(_mm512_add_epi32(t0, t1), _mm512_add_epi32(t2, t3));
 	} else {
