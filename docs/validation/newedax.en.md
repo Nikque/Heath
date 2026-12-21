@@ -95,6 +95,8 @@ The second initialization of the DLL (commit `3811706`):
 
 Evaluation data: the SHA-256 of `eval.dat` and of its four files are those of the ZIP of v4.5.5-heath.24 (checked in the records of the builds used for the comparisons).
 
+Released source `939ff9a`: the only difference from `26940e9` is the type `_MM_PERM_ENUM` given to the argument of `_mm512_shuffle_epi32` at one place of the AVX-512 code (the Linux build with GCC failed without it; the values are the same). The five executables and three DLLs of the ZIP were built again with PGO from `939ff9a`, with the same node counts as above, no wrong move or score, no difference in the self-check and no failure in the API test.
+
 Not checked: whether the programs run correctly on a real processor without SSE2 and their speed there, a separate measurement of the lower memory use, the speed with 4 or more threads, ThreadSanitizer, complete runs of GGS, GTP, Cassio and XBoard, whether the Android and ARM programs run correctly on devices and their speed, and the programs on macOS.
 
 ## v4.5.5-heath.24
