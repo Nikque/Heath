@@ -540,6 +540,20 @@ static bool position_is_ok(const Position *position)
 }
 
 /**
+ * @brief Check a position that the program has just made (builds without NDEBUG).
+ *
+ * Not one that comes from a file: a damaged book, or one of another tool, is read as it is; it is not a fault of the program, and book fix
+ * puts it right (position_is_ok(), position_fix()).
+ */
+static void position_made_check([[maybe_unused]] const Position *p)
+{
+	board_check(&p->board);
+	// (a position without any link nor leaf is what book_merge_file() adds: position_merge() does not copy the
+	// links, that book_link_parallel() builds just after. position_is_ok() refuses it: "nomove is wrong")
+	assert((p->n_link == 0 && p->leaf.move == NOMOVE) || position_is_ok(p));
+}
+
+/**
  * @brief Initialize a position.
  *
  * @param position Position.
@@ -1834,6 +1848,7 @@ static void position_expand(Position *position, Book *book)
 		position->leaf.score = -child.score.value;
 		position_search(position, book);
 		position_unique(&child);
+		position_made_check(&child);
 		r = book_add(book, &child);
 		if (r <= 0) position_free(&child); // already in the book, or not added
 		if (r < 0) book_unlink_missing_child(book, position); // (the position did not move: nothing was added)
@@ -3141,11 +3156,6 @@ static bool position_array_reserve(PositionArray *a, Book *book, int size)
 static int position_array_add(PositionArray *a, const Position *p, Book *book)
 {
 	int i;
-
-	board_check(&p->board);
-	// (a position without any link nor leaf is what book_merge_file() adds: position_merge() does not copy the
-	// links, that book_link_parallel() builds just after. position_is_ok() refuses it: "nomove is wrong")
-	assert((p->n_link == 0 && p->leaf.move == NOMOVE) || position_is_ok(p));
 
 	for (i = 0; i < a->n; ++i) if (board_equal(&a->positions[i].board, &p->board)) return 0;
 	if (a->size < 0 || a->n == a->size) {
@@ -6202,6 +6212,7 @@ static void book_expand_apply(ExpandShared *s, Position *parent, Position *child
 	book->need_saving = true;
 	position_free(parent);
 	position_unique(child);
+	position_made_check(child);
 	added = book_add(book, child);
 	if (added <= 0) position_free(child); // already in the book, or not added
 	if (added < 0 && q) book_unlink_missing_child(book, q); // (q did not move: nothing was added)
@@ -9024,6 +9035,7 @@ void book_add_board(Book *book, const Board *board)
 			position_search(&position, book);
 			if (BOOK_DEBUG) {printf("new: "); position_print(&position, board, stdout);}
 			position_unique(&position);
+			position_made_check(&position);
 			if (book_add(book, &position) <= 0) position_free(&position);
 		}
 	}
