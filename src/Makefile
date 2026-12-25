@@ -47,6 +47,13 @@ endif
 # Boost (headers only): third_party/boost_1_92_0 next to the repository, or BOOST_DIR=<directory>
 BOOST_DIR ?= ../../third_party/boost_1_92_0
 
+# the first macOS that runs the program (OS=osx): Apple silicon begins with 11; 10.15 for the C++ library of the compilers that know C++23
+ifneq (,$(findstring arm,$(ARCH)))
+	MACOS_MIN ?= 11.0
+else
+	MACOS_MIN ?= 10.15
+endif
+
 # gcc 4.x (x >= 7)
 ifeq ($(COMP),gcc)
 	CFLAGS = -std=c++23 -fno-exceptions -fno-rtti -isystem $(BOOST_DIR) -I. -pedantic -W -Wall -Wextra -pipe -D_GNU_SOURCE=1 -DUNICODE
@@ -120,7 +127,7 @@ ifeq ($(COMP),gcc)
 	endif
 
 	ifeq ($(OS),osx)
-		CFLAGS += -mmacosx-version-min=10.4
+		CFLAGS += -mmacosx-version-min=$(MACOS_MIN)
 		ifeq ($(ARCH),x86)
 			CFLAGS += -msse2 -DhasSSE2
 		endif
@@ -233,7 +240,7 @@ ifeq ($(COMP),clang)
 	# (arm64: no flag to add)
 
 	ifeq ($(OS),osx)
-		CFLAGS += -mmacosx-version-min=10.4 -mdynamic-no-pic
+		CFLAGS += -mmacosx-version-min=$(MACOS_MIN)
 		ifeq ($(ARCH),x86)
 			CFLAGS += -msse2 -DhasSSE2
 		endif
@@ -270,7 +277,7 @@ ifneq (,$(findstring x64,$(ARCH))$(findstring x32,$(ARCH))$(findstring x86-64,$(
 endif
 
 # library: the api functions must stay visible, and the code must be position independent
-LIB_CFLAGS = $(filter-out -fwhole-program -mdynamic-no-pic -fno-pie -no-pie,$(CFLAGS)) -DLIB_BUILD -fPIC -shared
+LIB_CFLAGS = $(filter-out -fwhole-program -fno-pie -no-pie,$(CFLAGS)) -DLIB_BUILD -fPIC -shared
 LIB_EXT = so
 ifeq ($(OS),linux)
 	# the library calls its own functions, even when the program has functions with the same names
@@ -385,11 +392,12 @@ android:
 android-lib:
 	ndk-build NDK_PROJECT_PATH=. NDK_APPLICATION_MK=./Application-lib.mk NDK_OUT=./obj-lib NDK_LIBS_OUT=./libs-lib
 
+# one program for both kinds of Mac (macOS only; the 32-bit Intel programs do not run since macOS 10.15)
 macuniversal:
-	$(MAKE) build ARCH=x86 OS=osx COMP=clang
-	$(MAKE) build ARCH=x64 OS=osx COMP=clang
-	lipo -create -arch i686 ../bin/mEdax-x86 -arch x86_64 ../bin/mEdax-x64 -arch arm64 ../bin/mEdax-arm -output ../bin/mEdax
-	rm -f ../bin/mEdax-x86 ../bin/mEdax-x64
+	$(MAKE) build ARCH=x64-modern OS=osx COMP=clang CC='clang++ -arch x86_64'
+	$(MAKE) build ARCH=arm64 OS=osx COMP=clang CC='clang++ -arch arm64'
+	lipo -create $(BIN)/mEdax-x64-modern $(BIN)/mEdax-arm64 -output $(BIN)/mEdax
+	rm -f $(BIN)/mEdax-x64-modern $(BIN)/mEdax-arm64
 
 clean:
 	rm -f pgopti* *.dyn all.gc* *~ *.o generate_flip generate_count_flip *.prof*
