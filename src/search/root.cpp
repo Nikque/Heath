@@ -855,11 +855,14 @@ static void root_mark_kind(Search *search, int *last_kind)
 
 static bool root_continue(Search *search)
 {
-	if (search->stop == RUNNING) search_iteration_timed(search);
-	if (search->stop != RUNNING || !search_time_ext_on(search)) return search_continue(search);
+	bool ok;
 
-	search_iteration_done(search);
-	return search_continue(search);
+	lock(search->clock_set); // (the time of the move may be set meanwhile: see search_run())
+	if (search->stop == RUNNING) search_iteration_timed(search);
+	if (search->stop == RUNNING && search_time_ext_on(search)) search_iteration_done(search);
+	ok = search_continue(search);
+	unlock(search->clock_set);
+	return ok;
 }
 
 /**
@@ -953,16 +956,19 @@ static int rootsel_verify_selectivity(Search *search, const int prev_move, const
  */
 static bool root_continue_verify(Search *search)
 {
+	bool ok;
+
+	lock(search->clock_set); // (as root_continue())
 	const long long last = search->time.last_iter, prev = search->time.prev_iter;
 	if (search->stop == RUNNING) {
 		search_iteration_timed(search);
 		search->time.last_iter += last;
 		search->time.prev_iter = prev;
 	}
-	if (search->stop != RUNNING || !search_time_ext_on(search)) return search_continue(search);
-
-	search_iteration_done(search);
-	return search_continue(search);
+	if (search->stop == RUNNING && search_time_ext_on(search)) search_iteration_done(search);
+	ok = search_continue(search);
+	unlock(search->clock_set);
+	return ok;
 }
 
 /**
@@ -1264,6 +1270,10 @@ void* search_run(void *v)
 		return NULL;
 	}
 	search->pv_dev[0] = 0;
+	// play_go() gives a pondering that begins the time of the move, from another thread: the options and the clock change
+	// together (this thread could read the endless time of the pondering, and set its clock from it after the other one had
+	// set the clock of the move: the search never ended by the time)
+	lock(search->clock_set);
 	const bool hurry = (search->stop_pending && ybwc_load(search->stop_pending));
 	const bool per_move = search->options.time_per_move;
 	const long long time_set = search->options.time, time_max = search->options.time_max, time_left = search->options.time_left;
@@ -1274,6 +1284,7 @@ void* search_run(void *v)
 	search->child_nodes = 0;
 	search->time.spent = -search_clock(search);
 	search_time_init(search);
+	unlock(search->clock_set);
 	if (!search->options.keep_date) {
 		hash_clear(&search->hash_table);
 		hash_clear(&search->pv_table);

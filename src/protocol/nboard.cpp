@@ -129,7 +129,7 @@ static bool nboard_move(Play *play, const char *string, const Board *go_board)
 
 	next = before;
 	board_update(&next, &move);
-	if (play->state == IS_PONDERING && !board_equal(&next, &play->ponder.board)) play_stop_pondering(play);
+	if (play->state == IS_PONDERING && !play_is_pondered(play, &next)) play_stop_pondering(play);
 	play_update(play, &move);
 	// (the NBoard protocol ponders only with -ponder on given: up to v4.5.5-newedax.13 it never pondered)
 	if (go_board && board_equal(&before, go_board) && options.ponder_set) play_ponder(play);
@@ -175,7 +175,7 @@ void ui_loop_nboard(UI *ui)
 			Board board;
 			if (parse_ggf_board(&game, param, &board) >= 0) {
 				// the position pondered: the pondering goes on (the next "go" continues its search)
-				const bool pondered = (play->state == IS_PONDERING && board_equal(&board, &play->ponder.board));
+				const bool pondered = play_is_pondered(play, &board);
 				if (!pondered) play_stop_pondering(play);
 				play->initial_board = board;
 				// -keep-hash on, and the same game a few moves later: the hash tables are kept (up to
