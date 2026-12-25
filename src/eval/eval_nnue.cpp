@@ -76,6 +76,7 @@ typedef struct NnueNet {
 /** At most two networks: [0] -nnue (plies 36 to 53), [1] -nnue-lo (earlier plies). A ply that both have reads the first */
 static NnueNet NNUE_NET[2];
 static const NnueNet *NNUE_PLY_NET[61];	/**< network of each ply of a leaf (nullptr: none) */
+static unsigned char NNUE_PLY_KIND[61];	/**< the same at the end of the loading, for -nnue-stats (0: none, 1: -nnue, 2: -nnue-lo): kept when the networks are freed */
 unsigned char NNUE_PLY_ON[61];	/**< true for the plies with a network */
 bool NNUE_LOADED = false;	/**< a network is loaded */
 int NNUE_FIRST_PLY = 36, NNUE_N_HEADS = 0;	/**< plies of the first network */
@@ -208,6 +209,24 @@ static bool nnue_read(FILE *f, void *p, const size_t n)
 	return fread(p, 1, n, f) == n;
 }
 
+/**
+ * Does bias + SUM of x[i] w[i], for any inputs x from 0 to 127, stay in 32 bits, with all its partial sums (with the bias or without it) ?
+ * @return The greatest |sum|, or -1.
+ */
+template <class T>
+static long long nnue_sum_most(const T *w, const int n, const int bias)
+{
+	long long low = MIN(bias, 0), high = MAX(bias, 0);
+	for (int i = 0; i < n; ++i) (w[i] < 0 ? low : high) += 127LL * w[i];
+	return low < INT_MIN || high > INT_MAX ? -1 : MAX(-low, high);
+}
+
+/** The same for the output of a head (1/8192 disc): it must also leave room for its rounding and, by the scale of the file, for its sum with the evaluation */
+static bool nnue_output_fits(const long long most, const int scale)
+{
+	return most >= 0 && most <= INT_MAX - 64 && (most * scale + 8192) >> 14 <= 1 << 28;
+}
+
 static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 {
 	FILE *f = eval_file_open_next(name, "rb");
@@ -289,6 +308,12 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 		for (int j = 0; ok && j < NNUE_H; ++j) ok = nnue_read(f, H->l1_w[j], K);
 		ok = ok && nnue_read(f, H->l1_b, 4 * NNUE_H) && nnue_read(f, H->out_w, 2 * NNUE_H) && nnue_read(f, &H->out_b, 4);
 		if (!ok) break;
+		for (int j = 0; ok && j < NNUE_H; ++j) ok = nnue_sum_most(H->l1_w[j], K, H->l1_b[j]) >= 0;
+		if (!ok || !nnue_output_fits(nnue_sum_most(H->out_w, NNUE_H, H->out_b), scale)) {
+			warn("nnue: %s has weights whose sums do not fit in 32 bits (ply %d), it is damaged: the network is not used\n", name, v[6] + hd);
+			fclose(f);
+			return false;
+		}
 		for (int g = 0; g < K / 2; ++g) for (int j = 0; j < NNUE_H; ++j) {
 			H->l1_pair[g][2 * j] = H->l1_w[j][2 * g];
 			H->l1_pair[g][2 * j + 1] = H->l1_w[j][2 * g + 1];
@@ -362,6 +387,15 @@ void nnue_open(const char *eval_file)
 	nnue_open_net(NNUE_NET + 0, options.nnue_file, "HEATH_NNUE_FILE", ".nn", eval_file);
 	nnue_open_net(NNUE_NET + 1, options.nnue_lo_file, "HEATH_NNUE_LO_FILE", ".nnlo", eval_file);
 	nnue_rebuild_ply();	// (also when both networks stay loaded: eval_tilt_open() has read the tables again, at another address)
+	bool used[2] = {false, false};
+	for (int p = 0; p <= 60; ++p) {
+		NNUE_PLY_KIND[p] = NNUE_PLY_NET[p] == nullptr ? 0 : NNUE_PLY_NET[p] == NNUE_NET ? 1 : 2;
+		if (NNUE_PLY_KIND[p]) used[NNUE_PLY_KIND[p] - 1] = true;
+	}
+	// a network is never called when its plies are all those of the first one (a file copied under the name of the other)
+	if (NNUE_NET[1].loaded && !used[1])
+		warn("nnue: the plies %d to %d of %s are all those of the other network: it is not used (is it the right file ?)\n",
+			NNUE_NET[1].first_ply, NNUE_NET[1].first_ply + NNUE_NET[1].n_heads - 1, NNUE_NET[1].file);
 }
 
 /** The inputs u, seen from the player, from the features of a leaf (returns leaf->feature.us directly when even) */
@@ -1010,9 +1044,9 @@ static void nnue_print_stats(void)
 	for (const auto &bd : band) {
 		unsigned long long l = 0, r = 0;
 		for (int p = bd[0]; p <= bd[1]; ++p) { l += s->by_ply[p][0]; r += s->by_ply[p][1]; }
-		const NnueNet *N = NNUE_PLY_NET[bd[0]];
+		const int kind = NNUE_PLY_KIND[bd[0]];	// (at the exit the networks have been freed: up to v4.5.5-heath.25 "no network" was always printed)
 		fprintf(stderr, "nnue-stats: plies %d to %d: %llu leaves of the search, %llu network runs (%s)\n", bd[0], bd[1], l, r,
-			N == NNUE_NET + 1 ? "-nnue-lo" : N == NNUE_NET + 0 ? "-nnue" : "no network");
+			kind == 2 ? "-nnue-lo" : kind == 1 ? "-nnue" : "no network");
 	}
 }
 

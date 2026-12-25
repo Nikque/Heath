@@ -13,6 +13,13 @@
 
 #include "core/bit.h"
 
+#include <bit>
+#include <cstdint>
+
+/** Not an infinity nor a NaN, by its bits: with -ffast-math or /fp:fast the compiler may take std::isfinite() for always true */
+static constexpr bool eval_finite(const float x) { return (std::bit_cast<std::uint32_t>(x) & 0x7F800000u) != 0x7F800000u; }
+static constexpr bool eval_finite(const double x) { return (std::bit_cast<std::uint64_t>(x) & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL; }
+
 /**
  * Feature slots: 64 (the default since v4.5.5-newedax.13, see eval_feature64.h) or 48 (EVAL_SLOTS=48: the 64 without
  * 2 shapes, see eval_feature48.h). The features fill whole vectors: 3 or 4 of 256 bits.

@@ -870,7 +870,7 @@ static void eval_file_header_read(FILE *f, const char *file, EvalFileHeader *h)
 		memcpy(&n_group, x + 44, 2);
 		memcpy(h->coefficient, x + 48, sizeof h->coefficient);
 		for (double coefficient : h->coefficient) {
-			if (!std::isfinite(coefficient)) fatal_error("Invalid error coefficient in %s\n", file);
+			if (!eval_finite(coefficient)) fatal_error("Invalid error coefficient in %s\n", file);
 		}
 		// An upper bound for the absolute evaluation error over the possible depths and empty counts.
 		const double linear = 60 * (std::fabs(h->coefficient[0]) + std::fabs(h->coefficient[1]) + std::fabs(h->coefficient[2]));
@@ -1480,14 +1480,14 @@ static void probcut_model_open(const char *eval_file)
 		}
 		if (strcmp(key, "mid-up") == 0 || strcmp(key, "mid-low") == 0 || strcmp(key, "end-up") == 0 || strcmp(key, "end-low") == 0) {
 			double x;
-			if (sscanf(p, "%lf", &x) != 1 || !(x >= 0.1 && x <= 10.0)) { ok = false; continue; }
+			if (sscanf(p, "%lf", &x) != 1 || !eval_finite(x) || !(x >= 0.1 && x <= 10.0)) { ok = false; continue; }
 			const int kind = key[0] == 'e';
 			if (strstr(key, "-up")) M->up[kind] = x; else M->low[kind] = x;
 			continue;
 		}
 		if (strcmp(key, "mid-bias-limit") == 0 || strcmp(key, "end-bias-limit") == 0) {
 			double x;
-			if (sscanf(p, "%lf", &x) != 1 || !(x >= 0.0 && x <= 64.0)) { ok = false; continue; }
+			if (sscanf(p, "%lf", &x) != 1 || !eval_finite(x) || !(x >= 0.0 && x <= 64.0)) { ok = false; continue; }
 			M->bias_limit[key[0] == 'e'] = x;
 			continue;
 		}
@@ -1512,6 +1512,7 @@ static void probcut_model_open(const char *eval_file)
 		for (int i = 0; i < nv; ++i) {
 			const bool sigma_col = (t == 0 || t == 1 || t == 4 || t == 5 || (t == 8 && i == 0));
 			const bool slope_col = (t == 8) ? (i == 1) : (!sigma_col && i == 0);
+			if (!eval_finite(v[i])) ok = false;	// ("nan", "inf")
 			if (sigma_col && !(v[i] > 0.05f && v[i] < 64.0f)) ok = false;
 			if (slope_col && !(v[i] > 0.25f && v[i] < 4.0f)) ok = false;
 			if (!sigma_col && !slope_col && !(v[i] > -32.0f && v[i] < 32.0f)) ok = false;
