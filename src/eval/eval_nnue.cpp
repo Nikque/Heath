@@ -92,11 +92,7 @@ static char *NNUE_TILT2_FILE = NULL;
 
 static unsigned long long nnue_fnv_or_0(const char *file)
 {
-	if (file == NULL) return 0;
-	FILE *f = file_open(file, "rb");
-	if (f == NULL) return 0;
-	fclose(f);
-	return eval_file_fnv(file);
+	return file == NULL ? 0 : eval_file_fnv(file);
 }
 
 /** Set the tables by ply from the networks that are loaded (a ply of both: the first network) */
@@ -163,9 +159,10 @@ static void nnue_tilt2_open(const char *eval_file)
 	char *auto_name = NULL;
 	if (name == NULL) {
 		if (options.nnue_lazy <= 0) { nnue_tilt2_close(); return; }
-		auto_name = (char *) malloc(strlen(eval_file) + 9);
+		auto_name = (char *) eval_malloc(strlen(eval_file) + 9, "the name of the second tilt table");
+		if (auto_name == NULL) { nnue_tilt2_close(); return; }
 		strcpy(auto_name, eval_file); strcat(auto_name, ".tilt.nn");
-		FILE *f = file_open(auto_name, "rb");
+		FILE *f = eval_file_open_next(auto_name, "rb");
 		if (f == NULL) { free(auto_name); nnue_tilt2_close(); return; }	// none: a network that asks for it gives the warning
 		fclose(f);
 		name = auto_name;
@@ -173,7 +170,7 @@ static void nnue_tilt2_open(const char *eval_file)
 	if (NNUE_TILT2_FILE && strcmp(NNUE_TILT2_FILE, name) == 0) { free(auto_name); return; }
 	nnue_tilt2_close();
 
-	FILE *f = file_open(name, "rb");
+	FILE *f = eval_file_open_next(name, "rb");
 	if (f == NULL) { warn("nnue: cannot open the second tilt table %s: not used\n", name); free(auto_name); return; }
 	unsigned long long fnv = 14695981039346656037ULL;
 	for (int c; (c = fgetc(f)) != EOF; ) { fnv ^= (unsigned char) c; fnv *= 1099511628211ULL; }
@@ -183,7 +180,7 @@ static void nnue_tilt2_open(const char *eval_file)
 		&& h.n_ply == 61 && h.n == EVAL_TILT_N && h.step == EVAL_TILT_STEP && h.lo == EVAL_TILT_LO;
 	if (!ok) { warn("nnue: %s is not a file of tilt tables of this version: not used\n", name); fclose(f); free(auto_name); return; }
 	if (h.hash != eval_file_fnv(eval_file)) { warn("nnue: the second tilt table %s was not made for this evaluation file: not used\n", name); fclose(f); free(auto_name); return; }
-	int *data = (int *) malloc(sizeof (int) * 61 * EVAL_TILT_N);
+	int *data = (int *) eval_malloc(sizeof (int) * 61 * EVAL_TILT_N, name);
 	int flag[61], n_table = 0;
 	ok = data != NULL;
 	for (int p = 0; ok && p < 61; ++p) {
@@ -195,6 +192,7 @@ static void nnue_tilt2_open(const char *eval_file)
 		++n_table;
 	}
 	ok = ok && fgetc(f) == EOF;
+	if (ferror(f)) eval_unread("nnue: cannot read %s\n", name);
 	fclose(f);
 	if (!ok) { warn("nnue: cannot read the second tilt table %s: not used\n", name); free(data); free(auto_name); return; }
 	NNUE_TILT2_DATA = data;
@@ -212,7 +210,7 @@ static bool nnue_read(FILE *f, void *p, const size_t n)
 
 static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 {
-	FILE *f = file_open(name, "rb");
+	FILE *f = eval_file_open_next(name, "rb");
 	if (f == NULL) { warn("nnue: cannot open %s: the network is not used\n", name); return false; }
 	unsigned char h[NNUE_HEADER];
 	int v[8];
@@ -231,7 +229,8 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 	if (scale == 0) scale = 256;
 	if (!ok || memcmp(h, "HEATHNN1", 8) != 0 || v[0] != 1 || v[1] != NNUE_N_TABLE || v[2] != NNUE_TABLE_ROWS
 	 || v[3] != NNUE_N_ROWS || (v[4] != 16 && v[4] != 32 && v[4] != 64) || v[5] != NNUE_H || v[6] < 0 || v[7] < 1 || v[7] > NNUE_MAX_HEADS
-	 || v[6] + v[7] > 61 || (mode != 0 && mode != 1) || scale < 1 || scale > 65536) {
+	 || v[6] > 61 - v[7] || (mode != 0 && mode != 1) || scale < 1 || scale > 65536) {
+		if (ferror(f)) eval_unread("nnue: cannot read %s\n", name);
 		warn("nnue: %s is not a network of this version: not used\n", name);
 		fclose(f);
 		return false;
@@ -277,8 +276,8 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 	}
 	fseek(f, NNUE_HEADER, SEEK_SET);
 	const size_t ft_size = (size_t) NNUE_N_ROWS * W;
-	N->ft_mem = malloc(ft_size + 64);
-	if (N->ft_mem == NULL) { warn("nnue: cannot allocate %zu bytes: the network is not used\n", ft_size); fclose(f); return false; }
+	N->ft_mem = eval_malloc(ft_size + 64, name);
+	if (N->ft_mem == NULL) { fclose(f); return false; }	// (the library only: without the network)
 	N->ft = (NnueRow *) (((uintptr_t) N->ft_mem + 63) & ~(uintptr_t) 63);
 	N->W = W;
 	ok = nnue_read(f, N->ft, ft_size) && nnue_read(f, N->ft_bias, 2 * W);
@@ -300,10 +299,12 @@ static bool nnue_load(NnueNet *N, const char *name, const char *eval_file)
 	}
 	char tail[4];
 	ok = ok && nnue_read(f, tail, 4) && memcmp(tail, "NEND", 4) == 0;
+	if (ferror(f)) eval_unread("nnue: cannot read %s\n", name);
 	fclose(f);
 	if (!ok) { warn("nnue: cannot read %s to its end: the network is not used\n", name); return false; }
 	for (int i = 0; i < 64; ++i) N->row_base[i] = NNUE_SLOT_TABLE[i] * NNUE_TABLE_ROWS;
 	N->file = string_duplicate(name);
+	if (N->file == NULL) { eval_unread("nnue: cannot copy the name %s\n", name); return false; }
 	N->first_ply = v[6];
 	N->n_heads = n_heads;
 	N->mode = mode;
@@ -330,9 +331,10 @@ static void nnue_open_net(NnueNet *N, const char *option, const char *env, const
 	char *auto_name = NULL;
 	if (name == NULL) {
 		if (options.nnue_lazy <= 0) { nnue_close_net(N); return; }
-		auto_name = (char *) malloc(strlen(eval_file) + strlen(suffix) + 1);
+		auto_name = (char *) eval_malloc(strlen(eval_file) + strlen(suffix) + 1, "the name of a network");
+		if (auto_name == NULL) { nnue_close_net(N); return; }
 		strcpy(auto_name, eval_file); strcat(auto_name, suffix);
-		FILE *f = file_open(auto_name, "rb");
+		FILE *f = eval_file_open_next(auto_name, "rb");
 		if (f == NULL) { free(auto_name); nnue_close_net(N); return; }	// none
 		fclose(f);
 		name = auto_name;

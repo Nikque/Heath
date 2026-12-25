@@ -548,6 +548,50 @@ static void eval_tilt_close(void)
 }
 
 /**
+ * The files next to the evaluation file (.tilt, .nn, .nnlo, .mpc) are optional: without one, the evaluation goes on without it.
+ * One that is there but cannot be opened or read, or has no memory, must not pass for a missing one (up to v4.5.5-heath.25 the
+ * program went on without it, and weaker, after one line on the error output): the program stops, as for the evaluation file
+ * itself. The library, which must not stop the program that loaded it, warns and goes on.
+ */
+#ifdef LIB_BUILD
+	#define eval_unread(...) warn(__VA_ARGS__)
+#else
+	#define eval_unread(...) fatal_error(__VA_ARGS__)
+#endif
+
+static int eval_n_tries = 0;	/**< tries left for the files of an evaluation, all together (eval_open()) */
+
+/** Wait half a second before another try (another program holds the file, a short lack of memory...); false: no try left */
+static bool eval_wait_try(void)
+{
+	if (eval_n_tries <= 0) return false;
+	--eval_n_tries;
+	relax(500);
+	return true;
+}
+
+/** Open a file next to the evaluation file: NULL if there is none (or, in the library, after the warning of eval_unread()) */
+static FILE *eval_file_open_next(const char *name, const char *mode)
+{
+	do {
+		errno = 0;
+		FILE *f = file_open(name, mode);
+		if (f != NULL || errno == ENOENT || errno == ENOTDIR) return f;
+	} while (eval_wait_try());
+	eval_unread("Cannot open %s\n", name);
+	return NULL;
+}
+
+/** Allocate the memory of a file next to the evaluation file */
+static void *eval_malloc(const size_t size, const char *name)
+{
+	void *p;
+	while ((p = malloc(size)) == NULL && eval_wait_try());
+	if (p == NULL) eval_unread("Cannot allocate %zu bytes for %s\n", size, name);
+	return p;
+}
+
+/**
  * @brief Load the tilt tables "<file>.tilt" of an evaluation file, if there are any.
  *
  * The table file holds the FNV-1a 64 bit hash of the evaluation file it was made for: with another
@@ -563,7 +607,7 @@ static void eval_tilt_open(const char *file)
 	if (name == NULL) fatal_error("Cannot allocate the name of the tilt tables.\n");
 	memcpy(name, file, len);
 	memcpy(name + len, ".tilt", 6);
-	FILE *f = file_open(name, "rb");
+	FILE *f = eval_file_open_next(name, "rb");
 	if (f == NULL) { free(name); return; }
 
 	struct { char magic[8]; unsigned long long hash; int n_ply, n, step, lo; } h;
@@ -1298,6 +1342,7 @@ static void eval_load(const char* file, const bool any_model)
 
 	info("<Evaluation function weights version %u.%u.%u loaded>\n", header.version, header.release, header.build);
 	EVAL_FILE = file ? string_duplicate(file) : NULL;
+	if (file && EVAL_FILE == NULL) fatal_error("Cannot allocate the name of the evaluation file.\n");	// (the networks are looked for with it)
 #if EVAL_MOBILITY
 	if (EVAL_HAS_MOBILITY) {
 		info("<Mobility weights loaded>\n");
@@ -1333,13 +1378,14 @@ ProbcutModel PROBCUT_MODEL;
 static unsigned long long eval_file_fnv(const char *file)
 {
 	unsigned long long hash = 14695981039346656037ULL;
-	FILE *e = file_open(file, "rb");
+	FILE *e = eval_file_open_next(file, "rb");
 	if (e == NULL) return 0;
-	unsigned char *buffer = (unsigned char *) malloc(1 << 20);
+	unsigned char *buffer = (unsigned char *) eval_malloc(1 << 20, file);
 	if (buffer == NULL) { fclose(e); return 0; }
 	for (size_t n; (n = fread(buffer, 1, 1 << 20, e)) > 0; )
 		for (size_t i = 0; i < n; ++i) { hash ^= buffer[i]; hash *= 1099511628211ULL; }
 	free(buffer);
+	if (ferror(e)) eval_unread("Cannot read %s\n", file);
 	fclose(e);
 	return hash;
 }
@@ -1390,14 +1436,15 @@ static void probcut_model_open(const char *eval_file)
 	if (opt == NULL || strcmp(opt, "auto") == 0) {
 		if (eval_file == NULL) return;
 		const size_t len = strlen(eval_file);
-		name = (char *) malloc(len + 5);
+		name = (char *) eval_malloc(len + 5, "the name of the MPC file");
 		if (name == NULL) return;
 		memcpy(name, eval_file, len);
 		memcpy(name + len, ".mpc", 5);
 	} else {
 		name = string_duplicate(opt);
+		if (name == NULL) { eval_unread("Cannot allocate the name of the MPC file\n"); return; }
 	}
-	FILE *f = file_open(name, "r");
+	FILE *f = eval_file_open_next(name, "r");
 	if (f == NULL) {
 		if (!(opt == NULL || strcmp(opt, "auto") == 0)) warn("cannot open the MPC file %s: the formulas are used\n", name);
 		free(name);
@@ -1470,6 +1517,7 @@ static void probcut_model_open(const char *eval_file)
 			if (!sigma_col && !slope_col && !(v[i] > -32.0f && v[i] < 32.0f)) ok = false;
 		}
 	}
+	if (ferror(f)) eval_unread("Cannot read %s\n", name);
 	fclose(f);
 	if (!header) ok = false;
 	if (ok && want_fnv && eval_file && eval_file_fnv(eval_file) != want_fnv) {
@@ -1520,6 +1568,7 @@ static void probcut_model_open(const char *eval_file)
 
 void eval_open(const char* file)
 {
+	eval_n_tries = 10;	// (5 seconds at most)
 	eval_load(file, false);
 	eval_tilt_open(file);
 	probcut_model_open(file);
