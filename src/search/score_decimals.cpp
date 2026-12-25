@@ -63,14 +63,14 @@ static int score_decimals_search(const Board *board, const int depth, int alpha,
  *
  * @param result Result of a search.
  * @param value The score with its decimals; it rounds to the score of the result.
- * @return false when there are no decimals to give: an endgame score, a bound, a value of the hash table whose line is
+ * @return false when there are no decimals to give: an endgame score, a score of a deeper stage not ended (partial), a bound, a value of the hash table whose line is
  * too short, or a line whose leaf does not give the score (the score came from another search of the hash table).
  */
 static bool score_decimals(const Result *result, int *value)
 {
 	Board board = result->board, next;
 	const int n_empties = board_count_empties(&board);
-	if (result->depth < 1 || result->depth >= n_empties || result->pv.n_moves < 1) return false;
+	if (result->partial || result->depth < 1 || result->depth >= n_empties || result->pv.n_moves < 1) return false;
 	if (result->bound[result->move].lower != result->score || result->bound[result->move].upper != result->score) return false;
 	Board line[GAME_SIZE];	// the positions of the line, the depth left and the side of each
 	int left[GAME_SIZE], side[GAME_SIZE], n = 0;

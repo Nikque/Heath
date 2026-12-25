@@ -532,6 +532,10 @@ void search_init_with(Search *search, const int n_task, const int hash_bits)
 	}
 	spin_init(search->result);
 	search->result->move = NOMOVE;
+	search->result->partial = false;
+	search->whole.depth = search->whole.selectivity = search->whole.score = 0;
+	search->whole.move = NOMOVE;
+	search->whole.known = false;
 
 	search->n_nodes = 0;
 	search->child_nodes = 0;
