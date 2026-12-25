@@ -342,7 +342,7 @@ int game_score(const Game *game)
 	board = game->initial_board;
 	player = game->player;
 	for (i = 0; i < 60 && game->move[i] != NOMOVE; ++i) {
-		player ^= game_update_player(&board, game->move[i]);
+		player ^= static_cast<int>(game_update_player(&board, game->move[i]));
 		if (!game_update_board(&board, game->move[i])) {
 			return -SCORE_INF;
 		}
@@ -2025,7 +2025,7 @@ int game_complete_with(Game *game, Search *search, void (*run)(void*, Search*, c
 		board = game->initial_board;
 		player = game->player; // (up to v4.5.5-nikque.15 it was set once, before the first search)
 		for (i = 0; i < 60 && game->move[i] != NOMOVE; ++i) {
-			player ^= game_update_player(&board, game->move[i]);
+			player ^= static_cast<int>(game_update_player(&board, game->move[i]));
 			if (!game_update_board(&board, game->move[i])) {
 				break;
 			}
