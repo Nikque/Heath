@@ -319,6 +319,8 @@ static void case_observer(Result *r){
 }
 /* a thread that waits for the helpers of a node */
 static void *case_wait(void *v){node_wait_slaves((Node*)v);return NULL;}
+/* a thread that ends the program when a case does not end */
+static void *case_watch(void *v){relax(10000);printf("%s does not end\n",(const char*)v);exit(2);return NULL;}
 static int case_of_26(const char *t)
 {
  /* a search stopped by its time never tells a wrong score at 100%, at its end or (verbosity 3) on the way. The clock is the count of the nodes: the same with every computer */
@@ -456,6 +458,27 @@ static int case_of_26(const char *t)
    FILE *g=fopen("audit-badnet.mpc","w");if(!g)return 2;fprintf(g,"heath-mpc 1\n%s\n",line[k]);fclose(g);options.pc_file=(char*)"audit-badnet.mpc";probcut_model_open(eval_path());
    printf("BADNET MPC file with \"%s\": read=%d (%d expected)\n",line[k],PROBCUT_MODEL.loaded,k==0);bad+=(PROBCUT_MODEL.loaded!=(k==0));}
   remove("audit-badnet.mpc");options.pc_file=NULL;if(bad)return 2;}
+#endif
+ /* games written to a file: moves left after the end of the game, a first move that cannot be played, the rest of the names */
+ else if(!strcmp(t,"gamewrite")){
+  int bad=0;Thread w;if(!thread_create(&w,case_watch,(void*)"GAMEWRITE pgn"))return 2;
+  const auto text=[](const Game *g,char *out,int size){FILE *f=tmpfile();if(!f)return;game_export_pgn(g,f);rewind(f);const int n=(int)fread(out,1,size-1,f);out[n]=0;fclose(f);};
+  static char s[4096];Game g;game_init(&g);g.initial_board.player=0xF;g.initial_board.opponent=0;g.move[0]=20;g.move[1]=NOMOVE; /* nobody can move */
+  text(&g,s,sizeof s);printf("GAMEWRITE a move after the end of the game: %d passes written (0 expected)\n",strstr(s,"pass")!=NULL);bad+=strstr(s,"pass")!=NULL;
+  game_init(&g);g.move[0]=0;g.move[1]=NOMOVE;text(&g,s,sizeof s);const bool none=strstr(s,"1. --")!=NULL;printf("GAMEWRITE a first move that cannot be played is written as --: %d (1 expected)\n",none);bad+=!none;
+  memset(g.name,'x',sizeof g.name);strcpy(g.name[0],"ab");strcpy(g.name[1],"cde");FILE *f=tmpfile();if(!f)return 2;game_write(&g,f);rewind(f);Game r;if(fread(&r,sizeof r,1,f)!=1)return 2;fclose(f);
+  int rest=0;for(int i=0;i<32;++i)rest+=(i>2&&r.name[0][i]!=0)+(i>3&&r.name[1][i]!=0);const bool same=!strcmp(r.name[0],"ab")&&!strcmp(r.name[1],"cde")&&board_equal(&r.initial_board,&g.initial_board)&&!memcmp(r.move,g.move,sizeof g.move)&&r.player==g.player&&r.hash==g.hash&&!memcmp(&r.date,&g.date,sizeof g.date);
+  printf("GAMEWRITE edx: %d bytes left after the names (0 expected), the game is the same: %d (1 expected)\n",rest,same);bad+=rest!=0||!same;if(bad)return 2;}
+#ifndef BEFORE_26
+ /* book feed-hash: the positions of a large book, each one once, have the values of the lines followed one by one */
+ else if(!strcmp(t,"feedlarge")){
+  if(!have_fixture())return 2;Search s;init_search(&s,1);options.hash_table_size=16;search_resize_hashtable(&s);Book b={};b.search=&s;book_init(&b);b.options.level=2;b.options.n_empties=50;options.level=2;
+  Board root;board_init(&root);book_add_board(&b,&root);for(int k=0;k<40;++k){Board x=root;for(int i=0;i<8;++i){const unsigned long long m=ref_moves(x);if(!m)break;x=ref_next(x,random_move(m));book_add_board(&b,&x);}}
+  book_link(&b);int n=0,bad=0;Position *p;PositionArray *a;Book *bp=&b;static int value[4096],way[4096];
+  for(int k=0;k<2;++k){
+   hash_cleanup(&s.hash_table);hash_cleanup(&s.pv_table);int left=1<<30;if(k)book_feed_hash_nearest(&root,&b,&s);else board_feed_hash(&root,&b,&s,true,&left);int i=0;
+   foreach_position(p,a,bp){HashData d;int v=999,m=999;if(hash_get_from_board(&s.hash_table,&p->board,&d)){v=d.lower;m=d.move[0];++n;}if(i<4096){if(k)bad+=(value[i]!=v||way[i]!=m);else{value[i]=v;way[i]=m;}++i;}}}
+  printf("FEEDLARGE %u positions, found %d times in the hash table, not the same value or move: %d (0 expected)\n",b.n_nodes,n,bad);book_free(&b);search_free(&s);if(bad||n<20)return 2;}
 #endif
  /* the time lost to stop the pondering */
  else if(!strcmp(t,"ponderstop")){
