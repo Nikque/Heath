@@ -63,6 +63,7 @@ Parallel search and time:
 
 - A thread that helped another one while waiting for its own helpers kept its node locked. The other threads of the node could not record a better move, and the previous move could be played when the time ran out.
 - When pondering started late, it could search a board on which the next move was being played, or the time of the move could be lost.
+- When pondering ended just as the engine's own turn began, two threads could read and write the same variable at the same time. No move or score is known to have been affected.
 - After a wrong guess in pondering, the engine waited 10 to 16 ms even if the search had already stopped. The time spent waiting was not deducted from the clock either.
 - When the clock was almost over (less than 120 ms for each move left), a move could take longer than the time left. It now takes at most the time left divided by the moves left.
 
@@ -74,7 +75,9 @@ Evaluation files:
 
 Book and game files:
 
-- `book feed-hash` never ended with a large book, because it followed one by one all the lines that lead to the same positions. Up to 8 million positions, it works as before. Beyond that, it stores the positions nearest to the current one, as many as the hash table holds (at most 4 million).
+- `book feed-hash` never ended with a large book, because it followed one by one all the lines that lead to the same positions. Up to 8 million positions, it works as before. Beyond that, it stores the positions nearest to the current one, as many as the hash table holds (at most 4 million). If there is not enough memory for that, it gives a warning and stops.
+- With a damaged book whose moves lead back to the same position, `book feed-hash` crashed. A book not yet saved was lost.
+- With Windows, in a txt or sgf file with a character 26 (Ctrl-Z, once the mark of the end of a file), reading could go on from some point after it. It now ends at that character.
 - Writing to pgn a game with moves left after its end went on writing passes for ever.
 - Writing to pgn a game whose first move cannot be played could write a move of the previous game. It now writes `--`.
 - The names in an edx file were followed by characters left in the memory.
@@ -85,8 +88,11 @@ GGS:
 - When a board message was cut and its rest arrived more than 50 ms later, the move was not played.
 - When the end of a match was announced after the start of the next one, the next match was treated as finished.
 - When the next match started while the engine was thinking, it did not notice until it had finished the move of the old match. It now stops that search and starts the next match at once.
-- With less than 1 second left, the time was always shared out as if 1 second were left.
+- With less than 1 second left, the time was always shared out as if 1 second were left. The engine now uses the time left by its own count, including the time added after each move, if any.
 - After a failure to send, the engine went on. It now ends as when the connection is lost.
+- After a reconnection during a game, the engine forgot that it was playing. It could accept another match, or take the end of an earlier match for the end of the current one.
+- When a game resumed after a reconnection was over, the engine could leave the messages of GGS unanswered for some seconds. It was searching to store the game in the book, even in a match that starts from a random position.
+- After a reconnection, the engine went on with the board obtained from the moves told, even when it was not the board of the server. It now takes the board and the side to move of the server.
 
 Cassio, output and exit:
 

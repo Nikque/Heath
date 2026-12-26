@@ -49,11 +49,15 @@ Book, game files and Cassio:
 
 Tests:
 
-- 111 regression items (`regression`, `book-learn`, `book-analyze`) were run in 4 builds: AVX-512, 32-bit SSE2, the settings of `wEdax-x86.exe`, and the same switched to its code for processors without SSE2. All 444 passed. On Linux (g++ 14, x86-64-v3), the 88 cases of `regression` passed too.
-- Of the 19 cases added in this version, 17 fail with the sources of v4.5.5-heath.25. `ponderready` (the pondered position seen before it is set) did not show the problem in v4.5.5-heath.25 either. `feedlarge` tests a function added in this version.
+- 117 regression items (`regression`, `book-learn`, `book-analyze`) were run in 4 builds: AVX-512, 32-bit SSE2, the settings of `wEdax-x86.exe`, and the same switched to its code for processors without SSE2. All 468 passed. On Linux (g++ 14, x86-64-v3), the 94 cases of `regression` passed too.
+- Of the 25 cases added in this version, 19 fail with the sources of v4.5.5-heath.25. `ponderready` (the pondered position seen before it is set) did not show the problem in v4.5.5-heath.25 either. `feedmemory`, `exportmemory` and `ponderhit` pass with v4.5.5-heath.25 too. `feedlarge` and `ggsjoin` test code added in this version.
+- `export` of `book deviate`, `deviate2` and `deviate3` was run with 40 limits of memory (`exportmemory`, 120 runs). When the memory was too little, the former file was kept; otherwise all the lines were written.
 - API tests of the DLL: 292 checks, no failure (also with `libedax-x64-v4.dll` built with PGO).
 - `tests/protocol-io.py` (13 tests) and `tests/cassio-eof.py` (8 tests) passed on Windows and on Linux (g++ 14, x86-64-v3).
 - GGS (a local test server): when a board message was cut and its rest was sent 3 s later, v4.5.5-heath.25 did not play the move in any of 8 trials; this version played it in all 8. When the next match started during the search of the old one, the time before the next match was read went from 57.7 s to 0.1 to 0.5 s. In 10 games played from 40 empties with 1 s left, v4.5.5-heath.25 exceeded the time in 5; this version stayed within the time in all 10. In 3 other games, played while other programs used most of the processors of the PC, this version exceeded the time in 2.
+- GGS (a local test server), with a game resumed after a reconnection: the start of the match is not sent, only the board of the game that goes on.
+  - When the end of an earlier match was sent late, v4.5.5-heath.25 opened itself to new matches during the game in all 3 trials. This version did so once, at the end of the current match, in all 3.
+  - When one of the moves told was changed, or the last 1 to 3 moves were left out, v4.5.5-heath.25 went on with another board than the server's in all 12 trials. This version played on the board of the server in all 12.
 - On Linux, when a text was sent just after the GGS connection was lost, v4.5.5-heath.25 was ended by SIGPIPE in 3 of 3 trials. This version ended with exit code 0 in all 3.
 - With the memory limited to 180 MB so that `.nnlo` could not be loaded, v4.5.5-heath.25 printed one warning and searched without one of its networks. This version waits 5 s, then ends with the reason.
 
