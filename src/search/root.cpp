@@ -1197,7 +1197,9 @@ void iterative_deepening(Search *search, int alpha, int beta)
 			const int sel0 = search->selectivity;
 			const int vsel = rootsel_verify_selectivity(search, prev_move, &why);
 			for (int s = sel0 + 1; s <= vsel; ++s) {
-				if (search->options.verbosity >= 2) info("<rootsel: verify %d@%d%% (%s)>\n", search->depth, selectivity_table[s].percent, why);
+				if (search->options.verbosity >= 2) {
+					info("<rootsel: verify %d@%d%% (%s)>\n", search->depth, selectivity_table[s].percent, why);
+				}
 				search->selectivity = s;
 				lazy_start(search, search->depth, true, n_helpers);
 				root_mark_kind(search, &last_kind);
@@ -1211,7 +1213,9 @@ void iterative_deepening(Search *search, int alpha, int beta)
 		}
 		if (abs(score) >= SCORE_MAX - 1 && search->depth > end - ITERATIVE_MIN_EMPTIES && search->options.depth >= search->eval.n_empties) break;
 		if (rootsel_early_end(search)) {
-			if (search->options.verbosity >= 2) info("<rootsel: early endgame after %d@%d%% (%d empties)>\n", search->depth, selectivity_table[search->selectivity].percent, search->eval.n_empties);
+			if (search->options.verbosity >= 2) {
+				info("<rootsel: early endgame after %d@%d%% (%d empties)>\n", search->depth, selectivity_table[search->selectivity].percent, search->eval.n_empties);
+			}
 			break;
 		}
 	}

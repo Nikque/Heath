@@ -207,7 +207,8 @@ void ui_loop_nboard(UI *ui)
 			nboard_send_move(&play->result);
 			// this "go" is answered: a ping does not stop anything more
 			lock(&ui->event);
-			if (--play->nboard_go <= 0) {
+			play->nboard_go = play->nboard_go - 1;
+			if (play->nboard_go <= 0) {
 				play->nboard_go = 0;
 				play->stop_pending = false;
 			}

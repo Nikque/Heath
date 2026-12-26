@@ -225,7 +225,7 @@ static void ui_read_input(UI *ui)
 				play_stop(play);
 			}
 		} else if (ui->type == UI_NBOARD && string_is(cmd, "go")) {
-			++play->nboard_go;
+			play->nboard_go = play->nboard_go + 1;
 		} else if (ui->type == UI_XBOARD && string_is(cmd, "?")) {
 			ui_stop_waiting(ui);
 			play_stop(play);
