@@ -17,6 +17,7 @@
 #include "search/search.h"
 #include "core/move.h"
 #include "util/util.h"
+#include <atomic>
 
 /** size of a game record: moves and passes. From any board there are at most 62 moves,
  * and a pass is only recorded before a move: 124 at most (the size was 80, which a game
@@ -40,7 +41,7 @@ typedef struct Play {
 	Move game[PLAY_GAME_SIZE];             /**< game (move sequence). */
 	int i_game;                /**< current move index. */
 	int n_game;                /**< last move index. */
-	volatile PlayState state;  /**< current state */
+	std::atomic<PlayState> state; /**< current state */
 	int level;                 /**< search level */
 	long long clock;           /**< internal clock */
 	struct {
