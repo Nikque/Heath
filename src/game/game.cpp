@@ -619,6 +619,25 @@ void game_write(const Game *game, FILE *f)
 }
 
 /**
+ * @brief Skip the mark that some editors write at the beginning of a text file in UTF-8.
+ *
+ * Called once, when the file is opened, not before each game: with Windows a character 26 (Ctrl-Z) ends a text file, and
+ * ftell() forgets it (up to v4.5.5-heath.25 the games that follow it were read, from some point in the middle).
+ *
+ * @param f The file stream.
+ */
+void game_skip_utf8_bom(FILE *f)
+{
+	if (ftell(f) != 0) return;
+	const int first = fgetc(f);
+	if (first != 0xef) {
+		if (first != EOF) ungetc(first, f);
+		return;
+	}
+	if (fgetc(f) != 0xbb || fgetc(f) != 0xbf) fseek(f, 0, SEEK_SET);
+}
+
+/**
  * @brief Read a game from a text file 
  *
  * @param game The output game.
@@ -641,23 +660,12 @@ void game_import_text(Game *game, FILE *f)
  */
 bool game_import_text_checked(Game *game, FILE *f)
 {
+	game_skip_utf8_bom(f);
 	return game_import_text_status(game, f) == GAME_IMPORT_READ;
-}
-
-static void game_skip_utf8_bom(FILE *f)
-{
-	if (ftell(f) != 0) return;
-	const int first = fgetc(f);
-	if (first != 0xef) {
-		if (first != EOF) ungetc(first, f);
-		return;
-	}
-	if (fgetc(f) != 0xbb || fgetc(f) != 0xbf) fseek(f, 0, SEEK_SET);
 }
 
 int game_import_text_status(Game *game, FILE *f)
 {
-	game_skip_utf8_bom(f);
 	char *line = string_read_line(f);
 	if (!line) {
 		game_init(game);
@@ -1094,6 +1102,7 @@ static int game_parse_sgf(FILE *f, char *tag, char *value)
  */
 void game_import_sgf(Game *game, FILE *f)
 {
+	game_skip_utf8_bom(f);
 	game_import_sgf_checked(game, f);
 }
 
@@ -1139,7 +1148,6 @@ int game_import_sgf_checked(Game *game, FILE *f)
 	int player = -1;
 	bool setup = false;
 
-	game_skip_utf8_bom(f);
 	game_parse_sgf(f, tag, value);
 	game_init(game);
 	if (strcmp(tag, "(") != 0) return feof(f) && !ferror(f) ? GAME_IMPORT_NONE : GAME_IMPORT_INCOMPLETE;

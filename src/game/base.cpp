@@ -916,6 +916,7 @@ static int base_read_games(const char *file, bool (*take)(void*, const Game*), v
 	}
 
 	info("loading games...");
+	if (load == base_import_text || load == game_import_sgf_checked) game_skip_utf8_bom(f);
 	if (load == base_import_wthor && !wthor_header_read(&header, f)) ok = false;
 	// the last game of a file is read when the end of the file is reached (a text file without an end of line
 	// after its last game, a pgn file): up to v4.5.5-nikque.15 it was not added
