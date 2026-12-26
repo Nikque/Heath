@@ -4,6 +4,65 @@ Tests and measurements done for each version, moved without changes from the for
 
 For what changed, see the [release notes](../../RELEASE-NOTES.md). "Above" and "below" in the text refer to positions in the former document.
 
+## v4.5.5-heath.26
+
+100% reported by a search that is stopped (the main fix of this version):
+
+- 104 positions with 20 to 26 empties (4 positions where a wrong score had been found, and 100 random ones) were stopped during an exact search at level 60. They were stopped by the time limit in 3 ways (`-game-time 1`, `-game-time 3`, `-move-time 1`), and by `stop` during `hint 1` (after 0.05, 0.2 and 0.5 s). The right scores are those of searches without a time limit.
+
+| Version | Threads | Reported as 100% | Wrong score | Result lines that could not be read |
+|---|---:|---:|---:|---:|
+| v4.5.5-heath.25 | 1 | 199 | 4 | 0 |
+| v4.5.5-heath.25 | 4 | 322 | 3 | 44 |
+| This version | 1 | 171 | 0 | 0 |
+| This version | 4 | 294 | 0 | 0 |
+
+- The same test was run with the PGO executable of this version. It reported 100% 319 times, always with the right score.
+- In the 44 lines that could not be read, an extra line about the end of the time was mixed into the result line.
+- With the node count as the clock, 3 positions were stopped 304 times at slightly different points (regression case `stoplevel`). v4.5.5-heath.25 gave 1 wrong final result and 2 wrong progress lines. This version gave none.
+
+Search results (one thread, AVX-512 executable, the same evaluation data as v4.5.5-heath.25):
+
+- Exact solves of fforum-20-39: depth, selectivity, score and expected line are the same as in v4.5.5-heath.25 for the 20 positions. The total node count went from 88,844,139 to 88,844,434 (19 positions the same, +295 in one position).
+- 60 midgame positions at level 18: depth, selectivity, score and expected line are the same for the 60 positions. The total node count went from 591,024,581 to 591,083,177 (51 positions the same, +0.01% in total).
+- The change of the node counts comes only from the fix of the value at depth 4 of positions without a legal move. In a build without that fix, the node counts of the 80 positions were also the same.
+- 2,000 positions with 20 to 24 empties were solved exactly with 4 threads (PGO executable). No score was wrong.
+- 12 Windows builds (x64, x64-v2, x64-v3, x64-v4, K10, x86, x86-sse, x86-mmx, x86-avx2 and 3 builds with clang) gave the same scores and node counts on fforum-20-39 and on 12 midgame positions (level 16).
+
+Speed (`wEdax-x86-64-v4.exe` of v4.5.5-heath.25 and of this version, both built with PGO in the same way; medians of the ratios of the times of alternating runs, v4.5.5-heath.25 = 1; other work was running on the Windows PC):
+
+| Positions | Threads | Runs | Ratio |
+|---|---:|---:|---:|
+| 12 midgame positions, level 16 | 1 | 24 | 1.000 ± 0.003 |
+| Exact solves of fforum-20-39 | 1 | 24 | 1.003 ± 0.003 |
+| Exact solves of 12 positions with 20 to 24 empties | 4 | 16 | 1.006 |
+| 12 midgame positions, level 16 | 4 | 16 | 1.000 |
+
+- With one thread, the two programs ran at the same time on separate cores, the cores were exchanged after each run, and the ratio of the CPU cycles was taken (mean over the pairs of exchanged runs, with its standard error). With 4 threads, the programs ran one after the other on the same cores, and the figure is the median of the ratios of the times.
+
+Book, game files and Cassio:
+
+- After 5 series of book commands (combinations of `new`, `deviate`, `deviate2`, `correct`, `negamax`, `deepen`, `fill`, `enhance`, `fix`, `prune`, `leaf recalculate`, `link` and `sort`, one thread), the saved files were the same as those of v4.5.5-heath.25 except for the time of the save.
+- `book feed-hash`: with 3 books and 5 positions each, the scores, lines and node counts of the searches after it were compared before and after this change. They were the same in 14 of the 15 combinations. In the other one, more than 8 million positions are gone through, and the results changed. With a book of 19.1 million positions, it had not ended after 50 s; it now ends in about 8.5 s.
+- Game files: an edx file of 13,422,772 games (more than 2 GB) was taken as read to its end. The previous version took it as not read completely.
+- The output of 166 Cassio commands (28 positions, each searched several times with other bounds, depths and selectivities) was the same except for the times.
+
+Tests:
+
+- 111 regression items (`regression`, `book-learn`, `book-analyze`) were run in 4 builds: AVX-512, 32-bit SSE2, the settings of `wEdax-x86.exe`, and the same switched to its code for processors without SSE2. All 444 passed. On Linux (g++ 14, x86-64-v3), the 88 cases of `regression` passed too.
+- Of the 19 cases added in this version, 17 fail with the sources of v4.5.5-heath.25. `ponderready` (the pondered position seen before it is set) did not show the problem in v4.5.5-heath.25 either. `feedlarge` tests a function added in this version.
+- API tests of the DLL: 292 checks, no failure (also with `libedax-x64-v4.dll` built with PGO).
+- `tests/protocol-io.py` (13 tests) and `tests/cassio-eof.py` (8 tests) passed on Windows and on Linux (g++ 14, x86-64-v3).
+- GGS (a local test server): when a board message was cut and its rest was sent 3 s later, v4.5.5-heath.25 did not play the move in any of 8 trials; this version played it in all 8. When the next match started during the search of the old one, the time before the next match was read went from 57.7 s to 0.1 to 0.5 s. In 10 games played from 40 empties with 1 s left, v4.5.5-heath.25 exceeded the time in 5; this version stayed within the time in all 10. In 3 other games, played while other programs used most of the processors of the PC, this version exceeded the time in 2.
+- On Linux, when a text was sent just after the GGS connection was lost, v4.5.5-heath.25 was ended by SIGPIPE in 3 of 3 trials. This version ended with exit code 0 in all 3.
+- With the memory limited to 180 MB so that `.nnlo` could not be loaded, v4.5.5-heath.25 printed one warning and searched without one of its networks. This version waits 5 s, then ends with the reason.
+
+Builds: 14 `vc-*` targets on Windows (x64, x86, ARM64, DLL), 4 clang targets, and 3 targets with g++ 14 on Linux (x86-64, v3 and v4) were built. `vc-x86-avx2` could not be built in v4.5.5-heath.25. `vc-x86-mmx` still gives its former warnings (C4730, C4799).
+
+Evaluation data: `eval.dat` and the four files next to it are the same as in the ZIP of v4.5.5-heath.25 (checked by SHA-256).
+
+Not checked: building and running on macOS, running on Android and on Windows on ARM, and play on the real GGS server.
+
 ## v4.5.5-heath.25
 
 Speed of the released v4.5.5-heath.24 and of the PGO builds of this version (one thread; time to search to the same depth, heath.24 = 1):

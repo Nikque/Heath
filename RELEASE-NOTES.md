@@ -12,6 +12,7 @@ The table lists corresponding releases. Fixes to shared functionality are carrie
 
 | Heath (newedax) | C (nikque) | C (eval2) |
 |---|---|---|
+| heath.26 | nikque.38 | eval2.25 |
 | heath.25 | nikque.37 | eval2.24 |
 | heath.24 | nikque.36 | eval2.23 |
 | heath.23 | nikque.36 | eval2.23 |
@@ -38,6 +39,86 @@ The table lists corresponding releases. Fixes to shared functionality are carrie
 | newedax.3 | nikque.18 | eval2.6 |
 | newedax.2 | nikque.18 | eval2.6 |
 | newedax.1 | nikque.17 | eval2.5 |
+
+---
+
+## v4.5.5-heath.26
+
+An update of v4.5.5-heath.25 with fixes only. A search that is stopped no longer reports as 100% a score that it has not finished checking. Other problems are fixed too. The evaluation data are the same as in heath.25.
+
+**Fixes**
+
+Scores and selectivity (these happened up to heath.25):
+
+- When a 100% endgame search ran out of time or was stopped with `stop`, it could report the score of its first move as 100% although the other moves had not been searched. Another move was sometimes better.
+  - A score is now reported as 100% only when all the moves have been searched. Otherwise the depth and the selectivity are those of the last search that was completed.
+  - The way the move and the score are chosen does not change.
+  - This holds for games, `hint`, NBoard, GTP, XBoard, Cassio, GGS and libedax.
+- The progress lines (`-verbose 3`, Cassio) are fixed in the same way.
+- With two or more threads, one thread could stop alone when the time ran out. A node with moves that had not been searched was then stored in the hash table as complete. All the threads now stop together.
+- An exact search could use the values stored by `book feed-hash` as 100% values. They are now stored with a selectivity of at most 99%.
+- In the midgame, the value at depth 4 of a position without a legal move was stored as 100% although it came from a selective search. This does not affect the results of exact searches.
+
+Parallel search and time:
+
+- A thread that helped another one while waiting for its own helpers kept its node locked. The other threads of the node could not record a better move, and the previous move could be played when the time ran out.
+- When pondering started late, it could search a board on which the next move was being played, or the time of the move could be lost.
+- After a wrong guess in pondering, the engine waited 10 to 16 ms even if the search had already stopped. The time spent waiting was not deducted from the clock either.
+- When the clock was almost over (less than 120 ms for each move left), a move could take longer than the time left. It now takes at most the time left divided by the moves left.
+
+Evaluation files:
+
+- When the memory was short, or a file next to `eval.dat` (`.tilt`, `.nn`, `.nnlo`, `.mpc`) existed but could not be read, the engine went on with the weaker evaluation without that file. It now tries again for up to 5 seconds, then ends with the reason. Nothing changes when the file does not exist. libedax gives a warning and goes on.
+- Damaged `.nn` and `.nnlo` files whose sums do not fit in 32 bits are refused. A `.nnlo` that is never used (such as a copy of `.nn` under another name) gives a warning.
+- The table printed at the end by `-nnue-stats` always showed `no network` as the name of the network.
+
+Book and game files:
+
+- `book feed-hash` never ended with a large book, because it followed one by one all the lines that lead to the same positions. Up to 8 million positions, it works as before. Beyond that, it stores the positions nearest to the current one, as many as the hash table holds (at most 4 million).
+- Writing to pgn a game with moves left after its end went on writing passes for ever.
+- Writing to pgn a game whose first move cannot be played could write a move of the previous game. It now writes `--`.
+- The names in an edx file were followed by characters left in the memory.
+- After reading an edx file of more than 2 GB to its end, a warning said that it could not be read completely.
+
+GGS:
+
+- When a board message was cut and its rest arrived more than 50 ms later, the move was not played.
+- When the end of a match was announced after the start of the next one, the next match was treated as finished.
+- When the next match started while the engine was thinking, it did not notice until it had finished the move of the old match. It now stops that search and starts the next match at once.
+- With less than 1 second left, the time was always shared out as if 1 second were left.
+- After a failure to send, the engine went on. It now ends as when the connection is lost.
+
+Cassio, output and exit:
+
+- Cassio: searching again a position without a legal move could crash or return bounds that did not hold the right score. Stopping at once a repeated search could leave the result of the previous position.
+- Extra lines (such as `*** SEARCH STILL RUNNING ? ***`) could appear on the standard output when the time ran out.
+- The total time of `-solve` and similar commands could include the time since the computer was started (when a position ran out of time).
+- The node count of a progress line could be that of one thread only.
+- The list of settings showed the sorting depths of `all` and `cut` under each other's name.
+- The end of the line of each iteration was not written until the next line.
+- Systems other than Windows: when the GGS connection was lost, the engine could end without saving the book, or wait for the standard input and never end.
+
+Builds:
+
+- macOS: the deprecated spin lock functions are replaced. The Intel build needs macOS 10.15 or later, the Apple silicon build macOS 11 or later.
+- A build without `NDEBUG` stopped when it read a book made by another tool or a damaged book.
+- The 32-bit AVX2 build (`vc-x86-avx2`, not distributed) could not be compiled.
+
+The fixes to shared functionality are the same as in [v4.5.5-nikque.38 of the C version](https://github.com/Nikque/edax-reversi-AVX/blob/edax-4.5.5-fixes/RELEASE-NOTES.md#v455-nikque38).
+
+**Compatibility**
+
+- `eval.dat`, the four files next to it and the book file format are the same as in heath.25.
+- The moves and scores of completed searches are the same as in heath.25. The node counts with one thread change by about 0.01% in the midgame, because of the value at depth 4.
+- The book commands behave as in heath.25, except `book feed-hash`.
+
+**Notes**
+
+- The depth and the selectivity of a progress line are now those of the last search in which all the moves were searched. For example, during a 100% search the line shows `18@95%`.
+
+**Not checked**: running on macOS, Android and Windows on ARM.
+
+[Tests and measurements](docs/validation/newedax.en.md#v455-heath26)
 
 ---
 
