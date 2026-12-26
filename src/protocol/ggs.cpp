@@ -267,17 +267,16 @@ static char *ggs_parse_line(const char *buffer, char **line)
 	assert(buffer);
 
 	*line = NULL;
-	for (n = 0; buffer[n] && buffer[n] != '\n'; ++n) ;
-	if (buffer[n]) { /* complete line found */
+	// ("\r" at the end of what has come: the "\n" of the same end of line may still be on its way. The line waits for it)
+	for (n = 0; buffer[n] && buffer[n] != '\n' && buffer[n] != '\r'; ++n) ;
+	if (buffer[n] == '\n' || (buffer[n] == '\r' && buffer[n + 1])) { /* complete line found */
 		len = n;
-		while (len > 0 && buffer[len - 1] == '\r') --len;
 		*line = (char*) malloc(len + 1);
 		if (*line == NULL) fatal_error("Allocation error\n");
 		if (len > 0) memcpy(*line, buffer, len);
 		(*line)[len] = '\0';
 
-		++n;
-		while (buffer[n] == '\n' || (buffer[n] == '\r' && buffer[n + 1] == '\n')) ++n;
+		while (buffer[n] == '\n' || buffer[n] == '\r') ++n;
 	} else { /* no or incomplete line found */
 		n = 0;
 	}
