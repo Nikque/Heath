@@ -108,7 +108,7 @@ void endorder_init_masks(void)
 
 static inline unsigned int endorder_pext(const unsigned long long v, const unsigned long long m)
 {
-#if defined(__AVX2__)
+#if defined(__AVX2__) && (defined(_M_X64) || defined(__x86_64__))	// (not in 32 bits)
 	return (unsigned int) _pext_u64(v, m);
 #else
 	unsigned int r = 0, k = 0;
