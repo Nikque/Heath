@@ -2975,6 +2975,14 @@ static void position_feed_hash(const Position *position, const Board *board, con
  * @param left Number of positions that may still be gone through (0: nothing more is stored).
  * @param depth Number of moves and passes from the root.
  */
+/** Check that a move from a book position is legal and not a pass at game over. */
+static bool position_feed_move_valid(const Board *board, Move *m)
+{
+	if (!board_check_move(board, m)) return false;
+	if (m->x == PASS && !can_move(board->opponent, board->player)) return false;
+	return true;
+}
+
 static void board_feed_hash(Board *board, const Book *book, Search *search, const bool is_pv, int *left, const int depth = 0)
 {
 	// Even with a pass before every move, a game has at most 124 plies. A damaged book may have a cycle.
@@ -2989,6 +2997,7 @@ static void board_feed_hash(Board *board, const Book *book, Search *search, cons
 		--*left;
 		position_get_moves(position, board, &movelist);
 		foreach_move(m, movelist) {
+			if (!position_feed_move_valid(board, m)) continue;
 			if (move == NOMOVE) move = m->x;
 			board_update(board, m);
 				board_feed_hash(board, book, search, is_pv && m->score == position->score.value, left, depth + 1);
@@ -3046,6 +3055,7 @@ static void book_feed_hash_nearest(const Board *board, const Book *book, Search 
 		Move *m;
 		position_get_moves(item.position, &item.board, &movelist);
 		foreach_move(m, movelist) {
+			if (!position_feed_move_valid(&item.board, m)) continue;
 			if (items[i].move == NOMOVE) items[i].move = m->x;
 			if (n >= most) break;
 			Board next = item.board;

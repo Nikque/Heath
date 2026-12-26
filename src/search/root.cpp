@@ -702,6 +702,7 @@ static bool get_last_level(Search *search, int *depth, int *selectivity)
 	Move move;
 	unsigned long long hash_code;
 	HashData hash_data;
+	bool passed = false;
 
 	board = search->board;
 
@@ -719,6 +720,9 @@ static bool get_last_level(Search *search, int *depth, int *selectivity)
 
 		if (d > *depth) *depth = d;
 		if (s > *selectivity) *selectivity = s;
+
+		if (x == PASS && (passed || !can_move(board.opponent, board.player))) break;
+		passed = (x == PASS);
 
 		board_get_move_flip(&board, x, &move);
 		board_update(&board, &move);

@@ -232,6 +232,196 @@ class Protocol(unittest.TestCase):
         self.assertIn("[match off of .1 ignored: playing .2]", out)
         self.assertEqual(out.count("GGS< tell /os open 1"), 1, out)  # (after the end of .2 only)
 
+    # S4: + match .2, - match .1, join .2 -> match .1 is stored into the book once with .1's match type before .2 overwrites it
+    def test_ggs_store_before_next_match(self):
+        code, out = self.run_save(self.book, b"book new 1 4\n")
+        self.assertEqual(code, 0, out)
+        positions_before = self.book_positions()
+
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+
+        board_1 = (
+            b"/os: join .1 8 K?\n"
+            b"|4\n"
+            b"|tester (1700) * 1:00/0:00/0:20\n"
+            b"|opp (1600) O 1:00/0:00/0:20\n"
+            b"|\n"
+            b"|   A B C D E F G H\n"
+            b"| 1 - - - - - - - - 1 \n"
+            b"| 2 - - - - - - - - 2 \n"
+            b"| 3 - - - - - - - - 3 \n"
+            b"| 4 - - - O * - - - 4 \n"
+            b"| 5 - - - * O - - - 5 \n"
+            b"| 6 - - - - - - - - 6 \n"
+            b"| 7 - - - - - - - - 7 \n"
+            b"| 8 - - - - - - - - 8 \n"
+            b"|   A B C D E F G H\n"
+            b"|\n"
+            b"|* to move\n"
+            b"|  1: F5/0.00/1.00\n"
+            b"|  2: D6/0.00/1.00\n"
+            b"|  3: C3/0.00/1.00\n"
+            b"|  4: D3/0.00/1.00\n"
+            b"|tester (1700) * 1:00/0:00/0:20\n"
+            b"|opp (1600) O 1:00/0:00/0:20\n"
+            b"|\n"
+            b"|   A B C D E F G H\n"
+            b"| 1 - - - - - - - - 1 \n"
+            b"| 2 - - - - - - - - 2 \n"
+            b"| 3 - - * O - - - - 3 \n"
+            b"| 4 - - - O * - - - 4 \n"
+            b"| 5 - - - O * * - - 5 \n"
+            b"| 6 - - - O - - - - 6 \n"
+            b"| 7 - - - - - - - - 7 \n"
+            b"| 8 - - - - - - - - 8 \n"
+            b"|   A B C D E F G H\n"
+            b"|\n"
+            b"|O to move\n"
+            b"READY\n"
+        )
+        board_2 = (
+            b"/os: join .2 8r14 K?\n"
+            b"|0\n"
+            b"|move 0 --\n"
+            b"|tester (1700) * 1:00/0:00/0:20\n"
+            b"|opp (1600) O 1:00/0:00/0:20\n"
+            b"|\n"
+            b"|   A B C D E F G H\n"
+            b"| 1 - - - - - - - - 1 \n"
+            b"| 2 - - - - - - - - 2 \n"
+            b"| 3 - - - - - - - - 3 \n"
+            b"| 4 - - - O * - - - 4 \n"
+            b"| 5 - - - * O - - - 5 \n"
+            b"| 6 - - - - - - - - 6 \n"
+            b"| 7 - - - - - - - - 7 \n"
+            b"| 8 - - - - - - - - 8 \n"
+            b"|   A B C D E F G H\n"
+            b"|\n"
+            b"|O to move\n"
+            b"READY\n"
+        )
+
+        def serve():
+            conn, _ = server.accept()
+            conn.settimeout(TIMEOUT)
+            data = b""
+
+            def wait(text):
+                nonlocal data
+                while text not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                data = b""
+
+            conn.sendall(b": Enter login (yours, or one you'd like to use).\n")
+            wait(b"tester\n")
+            conn.sendall(b": Enter your password.\n")
+            wait(b"Hello!\n")
+            conn.sendall(b"/os: + match .1 1700 tester 1600 opp 8 R\nREADY\n")
+            wait(b"tell /os open 0\n")
+            conn.sendall(board_1)
+            time.sleep(0.3)
+            # Next match starts before old match ends; new match is random (8r14), old was non-random (8)
+            conn.sendall(b"/os: + match .2 1700 tester 1600 opp 8r14 R\nREADY\n")
+            wait(b"tell /os open 0\n")
+            conn.sendall(b"/os: - match .1 1700 tester 1600 opp 8 R +2.0\nREADY\n")
+            time.sleep(0.3)
+            conn.sendall(board_2)
+            time.sleep(0.3)
+            conn.sendall(b"/os: - match .2 1700 tester 1600 opp 8r14 R +0.0\nREADY\n")
+            wait(b"tell /os open 1\n")
+            time.sleep(0.3)
+            conn.close()
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        args = ["-ggs", "-l", "1", "-ggs-host", "127.0.0.1", "-ggs-port", str(port), "-ggs-login", "tester",
+                "-ggs-password", "Pw-1a2b3c4d", "-ggs-open", "1"]
+        try:
+            out = self.run_edax(args, b"")
+        finally:
+            thread.join(TIMEOUT)
+            server.close()
+        self.assertEqual(out.count("[store match]"), 1, out)
+        self.assertIn("[match off of .1 ignored: playing .2]", out)
+        self.assertGreater(self.book_positions(), positions_before, out)
+
+    # S3: GGS board with trailing space on "|* to move  " and CRLF split across recv() calls without a following line
+    def test_ggs_board_trailing_space_and_crlf_split(self):
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        played = []
+
+        board_crlf = (
+            b"/os: join .3 8 K?\r\n"
+            b"|0\r\n"
+            b"|move 0 --\r\n"
+            b"|tester (1700) * 1:00/0:00/0:20\r\n"
+            b"|opp (1600) O 1:00/0:00/0:20\r\n"
+            b"|\r\n"
+            b"|   A B C D E F G H\r\n"
+            b"| 1 - - - - - - - - 1 \r\n"
+            b"| 2 - - - - - - - - 2 \r\n"
+            b"| 3 - - - - - - - - 3 \r\n"
+            b"| 4 - - - O * - - - 4 \r\n"
+            b"| 5 - - - * O - - - 5 \r\n"
+            b"| 6 - - - - - - - - 6 \r\n"
+            b"| 7 - - - - - - - - 7 \r\n"
+            b"| 8 - - - - - - - - 8 \r\n"
+            b"|   A B C D E F G H\r\n"
+            b"|\r\n"
+            b"|* to move  \r\n"
+        )
+        split_at = board_crlf.index(b"| 8 - - - - - - - - 8 \r\n") + len(b"| 8 - - - - - - - - 8 \r")
+
+        def serve():
+            conn, _ = server.accept()
+            conn.settimeout(5)
+            data = b""
+
+            def wait(text):
+                nonlocal data
+                while text not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                got = data
+                data = b""
+                return got
+
+            conn.sendall(b": Enter login (yours, or one you'd like to use).\r\n")
+            wait(b"tester\n")
+            conn.sendall(b": Enter your password.\r\n")
+            wait(b"Hello!\n")
+            conn.sendall(board_crlf[:split_at])
+            time.sleep(0.15)
+            conn.sendall(board_crlf[split_at:])
+            try:
+                got = wait(b"tell /os play .3 ")
+                played.append(b"tell /os play .3 " in got)
+            except socket.timeout:
+                played.append(False)
+            conn.close()
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        args = ["-ggs", "-l", "1", "-book-usage", "off", "-ggs-host", "127.0.0.1", "-ggs-port", str(port),
+                "-ggs-login", "tester", "-ggs-password", "Pw-1a2b3c4d", "-ggs-open", "1"]
+        try:
+            out = self.run_edax(args, b"")
+        finally:
+            thread.join(TIMEOUT)
+            server.close()
+        self.assertTrue(played and played[0], out)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

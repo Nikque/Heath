@@ -1063,9 +1063,8 @@ void search_time_reset(Search *search, const Board *initial_board)
  * @param search Search.
  * @param once A flag to prevent further time extension.
  */
-void search_adjust_time(Search *search, const bool once)
+static void search_adjust_time_locked(Search *search, const bool once)
 {
-	lock(search->clock_set); // (play_go() may give the pondering the time of a move meanwhile: see search_run())
 	if (!search->options.time_per_move) {
 		const long long t = MAX(search->time.extra, MAX(search->options.time - search_time(search) - 10, search->options.time_least) / 2);
 		search->time.mini = MIN(search->time.maxi, t);
@@ -1076,6 +1075,12 @@ void search_adjust_time(Search *search, const bool once)
 			info("\n<Time-adjusted: mini = %.2f; maxi = %.2f; extra = %.2f>\n", 0.001 * search->time.mini,  0.001 * search->time.maxi,  0.001 * search->time.extra);
 		}
 	}
+}
+
+void search_adjust_time(Search *search, const bool once)
+{
+	lock(search->clock_set); // (play_go() may give the pondering the time of a move meanwhile: see search_run())
+	search_adjust_time_locked(search, once);
 	unlock(search->clock_set);
 }
 
@@ -1127,7 +1132,8 @@ void search_check_timeout(Search *search)
 			if (!master->time.extended && master->time.can_update) {
 				Result *result = master->result;
 				spin_lock(result);
-				if ((!master->time.extended && master->time.can_update)
+				lock(master->clock_set);
+				if (t > master->time.extra && !master->time.extended && master->time.can_update
 				&& (result->bound[result->move].lower < result->score || result->depth == 0)) {
 					if (search_time_ext_on(master)) { // time_ext: a fail low gets the longest time, to end its iteration
 						// not when the iteration changed its kind (midgame -> depth = empties): the midgame value
@@ -1136,18 +1142,19 @@ void search_check_timeout(Search *search)
 							master->time.extended = true;
 							search_time_ext_apply(master);
 						}
-					} else search_adjust_time(master, true);
+					} else search_adjust_time_locked(master, true);
 				}
+				unlock(master->clock_set);
 				spin_unlock(result);
 			}
 			// A split search keeps the times copied when it was cloned. Up to heath.19 it compared with them: having
 			// just given the master more time (a fail low), it stopped the whole search at the old time. The master's
 			// are the current ones, read again under the lock that their change is made with.
 			long long extra = search->time.extra;
-			if (master->options.time_max > 0 || options.time_stop_master) {
-				spin_lock(master->result);
+			if (search == master || master->options.time_max > 0 || options.time_stop_master) {
+				lock(master->clock_set);
 				extra = master->time.extra;
-				spin_unlock(master->result);
+				unlock(master->clock_set);
 			}
 			if (t > extra) {
 				search_stop_all(master, STOP_TIMEOUT);

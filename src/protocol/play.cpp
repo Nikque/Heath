@@ -255,16 +255,30 @@ void play_save(Play *play, const char *file)
 	else if (string_is(ext, ".svg")) save = game_export_svg;
 	else if (string_is(ext, ".edx")) save = game_write;
 	else { warn("Unknown game format extension: %s\n", ext); return; }
-	f = file_open(file, save == game_write ? "wb" : "w");
+	char *tmp_file = (char*) malloc(l + 16);
+	if (tmp_file == NULL) {
+		warn("Cannot allocate temporary file name for %s\n", file);
+		return;
+	}
+	sprintf(tmp_file, "%s.saving", file);
+	f = file_open(tmp_file, save == game_write ? "wb" : "w");
 	if (f == NULL) {
-		warn("Cannot open file %s\n", file);
+		warn("Cannot open file %s\n", tmp_file);
+		free(tmp_file);
 		return;
 	}
 
 	if (string_is(ext, ".sgf")) game_save_sgf(&game, f, true);
 	else save(&game, f);
 
-	fclose(f);
+	bool ok = !ferror(f);
+	if (fclose(f) != 0) ok = false;
+	if (ok && !file_replace(tmp_file, file)) ok = false;
+	if (!ok) {
+		warn("Cannot save the game to %s: it was not replaced\n", file);
+		file_remove(tmp_file);
+	}
+	free(tmp_file);
 }
 
 
@@ -440,6 +454,10 @@ void play_go(Play *play, const bool update)
 		search_tell_progress(search);
 		thread_join(play->ponder.thread);
 		play->ponder.launched = false;
+		if (search->cancel_pending && ybwc_load(search->cancel_pending)) {
+			play->state = IS_WAITING;
+			return;
+		}
 		search->observer(search->result);
 				
 		play->result = *search->result;
@@ -480,7 +498,10 @@ void play_go(Play *play, const bool update)
 				search->options.depth, selectivity_table[search->options.selectivity].percent);
 		}
 		
-		search_run(search);
+		if (search_run(search) == NULL) {
+			play->state = IS_WAITING;
+			return;
+		}
 		play->result = *search->result;
 		play->state = IS_WAITING;
 		if (!board_get_move_flip(&play->board, search->result->move, &move) && move.x != PASS) {

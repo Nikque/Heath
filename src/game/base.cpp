@@ -20,6 +20,9 @@
 #include <limits.h>
 #include <stdio.h>
 #include <time.h>
+#ifdef _WIN32
+#include <io.h>
+#endif
 
 /**
  * @brief Set wthor header.
@@ -933,6 +936,36 @@ static int base_read_games(const char *file, bool (*take)(void*, const Game*), v
 	if (ferror(f)) ok = false;
 	// a ggf or sgf game cut by the end of the file: the file is not complete (base correct does not replace it)
 	if (r == GAME_IMPORT_INCOMPLETE) ok = false;
+#ifdef _WIN32
+	// Windows text mode ("r") stops at character 26 (Ctrl-Z) before the physical end of the file:
+	// do not treat such a file as completely read, or appending / base correct would lose the games after it.
+	// Note that when Ctrl-Z lies in the last CRT read buffer, _ftelli64() can already equal the file size.
+	if (ok && load != base_import_wthor && load != base_import_edx) {
+		const long long pos = _ftelli64(f);
+		const long long end = _filelengthi64(_fileno(f));
+		if (end >= 0 && (pos < 0 || pos < end)) {
+			ok = false;
+		} else if (end > 0) {
+			FILE *raw = file_open(file, "rb");
+			if (raw == NULL) {
+				ok = false;
+			} else {
+				const long long tail_start = end > 16384 ? end - 16384 : 0;
+				char tail[16384];
+				if (_fseeki64(raw, tail_start, SEEK_SET) != 0) ok = false;
+				else {
+					const size_t got = fread(tail, 1, (size_t) (end - tail_start), raw);
+					if (ferror(raw) || (long long) got < end - tail_start) ok = false;
+					// (the character 26 that old programs put at the very end of a text file has nothing after it to lose)
+					const char *z = (const char*) memchr(tail, 26, got);
+					while (z && z < tail + got && (*z == 26 || *z == '\0' || isspace((unsigned char) *z))) ++z;
+					if (z && z < tail + got) ok = false;
+				}
+				fclose(raw);
+			}
+		}
+	}
+#endif
 	// a binary file ends after its last game: a truncated or damaged game stops before (up to v4.5.5-nikque.15
 	// the games read until then were taken for the whole file)
 	if (load == base_import_edx) {

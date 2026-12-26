@@ -13,6 +13,7 @@
 #include "util/options.h"
 #include "util/util.h"
 #include "protocol/ui.h"
+#include "search/ybwc.h"
 
 #include <assert.h>
 #include <ctype.h>
@@ -145,7 +146,7 @@ typedef struct GGSEvent {
 	const char *me;             /**< Edax's name on GGS */
 	const char *playing_id;     /**< match id of our latest match */
 	Play *thinking;             /**< the game of our search under way (NULL: none), stopped when our next match begins */
-	bool next_match;            /**< it was stopped so */
+	volatile bool next_match;   /**< it was stopped so */
 } GGSEvent;
 
 /* GGSClient structure */
@@ -262,18 +263,21 @@ static void text_free(Text *text)
  */
 static char *ggs_parse_line(const char *buffer, char **line)
 {
-	int n;
+	int n, len;
 	assert(buffer);
 
-	*line = NULL;	
-	for (n = 0; buffer[n] && buffer[n] != '\n' && buffer[n] != '\r'; ++n) ;
+	*line = NULL;
+	for (n = 0; buffer[n] && buffer[n] != '\n'; ++n) ;
 	if (buffer[n]) { /* complete line found */
-		*line = (char*) malloc(n + 1);
+		len = n;
+		while (len > 0 && buffer[len - 1] == '\r') --len;
+		*line = (char*) malloc(len + 1);
 		if (*line == NULL) fatal_error("Allocation error\n");
-		if (n > 0) memcpy(*line, buffer, n); 
-		(*line)[n] = '\0';
+		if (len > 0) memcpy(*line, buffer, len);
+		(*line)[len] = '\0';
 
-		while (buffer[n] == '\n' || buffer[n] == '\r') ++n;
+		++n;
+		while (buffer[n] == '\n' || (buffer[n] == '\r' && buffer[n + 1] == '\n')) ++n;
 	} else { /* no or incomplete line found */
 		n = 0;
 	}
@@ -932,6 +936,19 @@ static bool ggs_socket_interrupted(void)
 #endif
 }
 
+/** Read the next space-separated word within [s, end), never crossing end. */
+static const char* ggs_line_word(const char *s, const char *end, char *word, unsigned int n)
+{
+	if (n == 0) return s;
+	while (s < end && isspace((unsigned char) *s)) ++s;
+	while (s < end && !isspace((unsigned char) *s)) {
+		if (n > 1) { *word++ = *s; --n; }
+		++s;
+	}
+	*word = '\0';
+	return s;
+}
+
 /**
  * @brief Is another match of ours told in what has been received and not read yet ? (event locked)
  *
@@ -946,11 +963,13 @@ static bool ggs_next_match_told(const GGSEvent *event)
 		const char *const end = strpbrk(s, "\r\n");
 		if (end == NULL) return false; // (this line is still coming)
 		if (strncmp(s, "/os: + match ", 13) == 0) {
-			const char *line = parse_word(s + 13, word, WORD_SIZE);
-			if (strcmp(word, event->playing_id) != 0) while (line < end) {
-				line = parse_word(line, word, WORD_SIZE);
-				if (strcmp(word, event->me) == 0) return true;
-				if (*word == '\0') break;
+			const char *line = ggs_line_word(s + 13, end, word, WORD_SIZE);
+			if (*word && strcmp(word, event->playing_id) != 0) {
+				for (int i = 0; i < 2; ++i) {
+					line = ggs_line_word(line, end, word, WORD_SIZE); // rating
+					line = ggs_line_word(line, end, word, WORD_SIZE); // player name
+					if (*word && strcmp(word, event->me) == 0) return true;
+				}
 			}
 		}
 		s = end + 1;
@@ -988,7 +1007,7 @@ static void* ggs_event_loop(void *v)
 				*buffer = '\0';
 				event->time = real_clock();
 				if (event->thinking && !event->next_match && ggs_next_match_told(event)) {
-					event->next_match = true;
+					ybwc_store(&event->next_match, true);
 					search_stop_all(&event->thinking->search, STOP_ON_DEMAND);
 				}
 			unlock(event);
@@ -1015,7 +1034,7 @@ static bool ggs_event_is_closed(GGSEvent *event)
 	bool closed;
 
 	lock(event);
-	closed = !event->loop && strpbrk(event->buffer, "\r\n") == NULL;
+	closed = !event->loop && strchr(event->buffer, '\n') == NULL;
 	unlock(event);
 
 	return closed;
@@ -1114,6 +1133,14 @@ static void ggs_event_free(GGSEvent *event)
  * @param text Text.
  * @return true if the text is the beginning of a board.
  */
+/** Compare a GGS line to an expected string, ignoring trailing spaces. */
+static bool ggs_line_is(const char *line, const char *expected)
+{
+	size_t n = strlen(line);
+	while (n > 0 && isspace((unsigned char) line[n - 1])) --n;
+	return strlen(expected) == n && memcmp(line, expected, n) == 0;
+}
+
 static bool ggs_board_cut(const Text *text)
 {
 	const char *const first = text->line[0], *const last = text->line[text->n_lines - 1];
@@ -1121,7 +1148,7 @@ static bool ggs_board_cut(const Text *text)
 	int n_moves;
 
 	if (!join && strncmp(first, "/os: update ", 12) != 0) return false;
-	if (strcmp(last, "|* to move") != 0 && strcmp(last, "|O to move") != 0) return true;
+	if (!ggs_line_is(last, "|* to move") && !ggs_line_is(last, "|O to move")) return true;
 	// (a match joined under way holds the first board and its moves before the board: "|<number of moves>" is above them)
 	if (join && !ggs_line_has(text, 1, 2)) return true;
 	n_moves = join ? string_to_int(text->line[1] + 1, 0) : 0;
@@ -1152,7 +1179,7 @@ static bool ggs_event_peek(GGSEvent *event, Text *text)
 	// is read, its last lines may still be on the way: it ends when nothing more comes for a while (up to
 	// v4.5.5-nikque.15 it was taken as complete at once, and its next lines as another message). A board that is cut has no
 	// limit: when a packet is lost, its second half is sent again after more than 50 ms.
-	if (!event->loop && !strpbrk(event->buffer, "\r\n")) event->buffer[0] = '\0';
+	if (!event->loop && !strchr(event->buffer, '\n')) event->buffer[0] = '\0';
 	if (text->n_lines > 0) {
 		if (!event->loop) ok = true;
 		else if (*event->buffer) ok = (*event->buffer != '|');
@@ -1415,14 +1442,20 @@ static void ui_ggs_play(UI *ui, int turn) {
 
 	printf("<ggs: go thinking>\n");
 	lock(&ui->ggs->event);
-	ui->ggs->event.next_match = ggs_next_match_told(&ui->ggs->event);
+	ybwc_store(&ui->ggs->event.next_match, ggs_next_match_told(&ui->ggs->event));
 	ui->ggs->event.thinking = play;
 	const bool too_late = ui->ggs->event.next_match;
 	unlock(&ui->ggs->event);
-	if (!too_late) play_go(play, false);
+	if (!too_late) {
+		const bool own_cancel = (play->search.cancel_pending == NULL);
+		if (own_cancel) play->search.cancel_pending = &ui->ggs->event.next_match;
+		play_go(play, false);
+		if (own_cancel) play->search.cancel_pending = NULL;
+	}
 	lock(&ui->ggs->event);
 	ui->ggs->event.thinking = NULL;
 	const bool next_match = ui->ggs->event.next_match;
+	ybwc_store(&ui->ggs->event.next_match, false);
 	unlock(&ui->ggs->event);
 	if (next_match) {
 		printf("[our next match has begun: no move is sent in game %s]\n", ui->ggs->board->id);
@@ -1484,6 +1517,33 @@ static void ui_ggs_play(UI *ui, int turn) {
 }
 
 /**
+ * @brief Store the games of the current match into the opening book (using its match type) and stop pondering.
+ */
+static void ui_ggs_store_match(UI *ui)
+{
+	GGSClient *const client = ui->ggs;
+
+	play_stop_pondering(ui->play); // (it went on after a match of random games, until the next match)
+	play_stop_pondering(ui->play + 1);
+
+	if (!client->playing_type.is_rand && ui->book.array != NULL && ui->book.search != NULL) {
+		if (client->playing_type.is_synchro) {
+			printf("[store match #1]\n");
+			play_store(ui->play);
+			printf("[store match #2]\n");
+			play_store(ui->play + 1);
+		} else {
+			printf("[store match]\n");
+			play_store(ui->play);
+		}
+		// a book that could not be saved is saved again later (at the end): up to v4.5.5-nikque.15 it was not
+		if (ui->book.need_saving && book_save(&ui->book, options.book_file)) {
+			ui->book.need_saving = false;
+		}
+	}
+}
+
+/**
  * @brief ui_ggs_join
  *
  * Join a new game.
@@ -1516,14 +1576,19 @@ static void ui_ggs_join(UI *ui) {
 	// After the connection was cut, the "join" of the game that goes on is the first notice of our match (no "+ match" comes).
 	// Only a pair of games has a game number after the match id.
 	GGSClient *const client = ui->ggs;
+	char match_id[64];
+	snprintf(match_id, sizeof match_id, "%s", client->board->id);
+	if (client->board->match_type->is_synchro) {
+		char *const suffix = strrchr(match_id, '.');
+		if (suffix && suffix != match_id) *suffix = '\0';
+	}
+	if (client->is_playing && client->playing_id[0] && strcmp(match_id, client->playing_id) != 0) {
+		ui_ggs_store_match(ui);
+	}
 	if (!client->is_playing) ggs_client_send(client, "tell /os open 0\n" );
 	client->is_playing = true;
 	client->playing_type = *client->board->match_type;
-	snprintf(client->playing_id, sizeof client->playing_id, "%s", client->board->id);
-	if (client->playing_type.is_synchro) {
-		char *const suffix = strrchr(client->playing_id, '.');
-		if (suffix && suffix != client->playing_id) *suffix = '\0';
-	}
+	snprintf(client->playing_id, sizeof client->playing_id, "%s", match_id);
 
 	// non synchro games => play a single match
 	if (!ui->ggs->board->match_type->is_synchro) play = ui->play;
@@ -1663,6 +1728,8 @@ void ui_init_ggs(UI *ui) {
 	signal(SIGPIPE, SIG_IGN);
 #endif
 	ui_login(ui);
+	ui->play[0].search.cancel_pending = &ui->ggs->event.next_match;
+	ui->play[1].search.cancel_pending = &ui->ggs->event.next_match;
 }
 
 /**
@@ -1766,6 +1833,9 @@ void ui_loop_ggs(UI *ui) {
 		} else if (ggs_match_on(client->match_on, &text)) {
 			if (ggs_has_player(client->match_on->player, client->me)) {
 				printf("[received GGS_MATCH_ON]\n");
+				if (client->is_playing && client->playing_id[0] && strcmp(client->match_on->id, client->playing_id) != 0) {
+					ui_ggs_store_match(ui);
+				}
 				client->is_playing = true;
 				client->playing_type = *client->match_on->match_type;
 				snprintf(client->playing_id, sizeof client->playing_id, "%s", client->match_on->id);
@@ -1783,24 +1853,7 @@ void ui_loop_ggs(UI *ui) {
 			} else if (ggs_has_player(client->match_off->player, client->me)) {
 				printf("[received GGS_MATCH_OFF]\n");
 				client->playing_id[0] = '\0';
-				play_stop_pondering(ui->play); // (it went on after a match of random games, until the next match)
-				play_stop_pondering(ui->play + 1);
-
-				if (!client->playing_type.is_rand) {
-					if (client->playing_type.is_synchro) {
-						printf("[store match #1]\n");
-						play_store(ui->play);
-						printf("[store match #2]\n");
-						play_store(ui->play + 1);
-					} else {
-						printf("[store match]\n");
-						play_store(ui->play);
-					}
-					// a book that could not be saved is saved again later (at the end): up to v4.5.5-nikque.15 it was not
-					if (ui->book.need_saving && book_save(&ui->book, options.book_file)) {
-						ui->book.need_saving = false;
-					}
-				}
+				ui_ggs_store_match(ui);
 
 				client->is_playing = false;
 				ggs_client_send(client, "tell /os open %d\n", options.ggs_open);
@@ -1877,6 +1930,8 @@ void ui_loop_ggs(UI *ui) {
  * @param ui User Interface.
  */
 void ui_free_ggs(UI *ui) {
+	ui->play[0].search.cancel_pending = NULL;
+	ui->play[1].search.cancel_pending = NULL;
 	play_free(ui->play);
 	play_free(ui->play + 1);
 	ui_book_save_at_end(ui, false);

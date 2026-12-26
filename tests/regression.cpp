@@ -628,6 +628,283 @@ base_free(&b);remove(name[k]);}
   {GGSEvent e;memset(&e,0,sizeof e);lock_init(&e);e.loop=true;e.time=real_clock()-60000;e.buffer=(char*)calloc(1,4096);strcpy(e.buffer,"/os: open 1\n");Text x;text_init(&x);
    const bool told=ggs_event_peek(&e,&x);printf("GGSCUT another message without a next line: told=%d (1 expected)\n",told);ok=ok&&told;text_free(&x);free(e.buffer);lock_free(&e);}
   if(!ok)return 2;}
+ /* S1: GGS next match notice arriving right before search_run() must not be overwritten by RUNNING */
+ else if(!strcmp(t,"ggsnextstop")){
+  init_engine(1);options.can_ponder=false;options.level=14;options.book_allowed=false;options.play_type=EDAX_TIME_PER_GAME;
+  UI *ui=ui_new();play_init(ui->play,&ui->book);play_init(ui->play+1,&ui->book);play_new(ui->play);play_new(ui->play+1);
+  GGSClient *c=(GGSClient*)calloc(1,sizeof *c);if(!c)return 2;ui->ggs=c;c->me="edax";strcpy(c->playing_id,".1");
+  c->event.buffer=(char*)calloc(1,4096);c->event.me=c->me;c->event.playing_id=c->playing_id;c->event.socket=-1;lock_init(&c->event);
+  static const char *const good[4]={"F5","D6","C3","D3"};
+  ggs_join_told(c,".1","8",good,4,4,"0:03/0:00/0:00");
+  Play *play=ui->play;play_game(play,"f5d6c3d3");play->search.n_nodes=0;play->search.child_nodes=0;
+  struct NextArg{GGSEvent *e;Play *p;}arg={&c->event,play};
+  const auto inject=[](void *v)->void*{
+   NextArg *a=(NextArg*)v;
+   for(int i=0;i<5000;++i){lock(a->e);const bool go=(a->e->thinking==a->p);unlock(a->e);if(go)break;relax(1);}
+   lock(a->e);
+   strcat(a->e->buffer,"/os: + match .2 1700 edax 1600 opp 8 R\n");
+   if(a->e->thinking&&!a->e->next_match&&ggs_next_match_told(a->e)){
+    a->e->next_match=true;
+    search_stop_all(&a->e->thinking->search,STOP_ON_DEMAND);
+   }
+   unlock(a->e);
+   a->p->state=IS_WAITING;
+   return NULL;
+  };
+  play->ponder.board.player=play->ponder.board.opponent=0;play->ponder.ready=true;play->state=IS_PONDERING;
+  if(!thread_create(&play->ponder.thread,inject,&arg))return 2;
+  play->ponder.launched=true;
+  const long long t0=real_clock();
+  if(!capture_begin(1))return 2;
+  ui_ggs_play(ui,BLACK);
+  free(capture_end());
+  const long long dt=real_clock()-t0;
+  const unsigned long long nodes=search_count_nodes(&play->search);
+  const bool ok=(play->search.stop==STOP_ON_DEMAND&&nodes==0&&play->state==IS_WAITING&&dt<800);
+  printf("GGSNEXTSTOP stop=%d (%d expected), nodes=%llu (0 expected), state=%d (%d expected), %lld ms\n",
+   (int)play->search.stop,(int)STOP_ON_DEMAND,nodes,(int)play->state,(int)IS_WAITING,dt);
+  play_free(ui->play);play_free(ui->play+1);free(c->event.buffer);lock_free(&c->event);free(c);ui_delete(ui);
+  if(!ok)return 2;}
+ /* S2: ggs_next_match_told must stay within the line and only match the two player names */
+ else if(!strcmp(t,"ggsnextline")){
+  int bad=0;
+  static const struct{const char *buf,*me,*id;bool expect;const char *desc;}q[]={
+   {"/os: + match .99 1700 alice 1600 bob s8r14 R \ntester tells you: hi\n","tester",".1",false,"trailing space + next line starts with me"},
+   {"/os: + match .99 1700 alice 1600 bob s8r14 R  \r\ntester: hi\r\n","tester",".1",false,"trailing spaces + CRLF + next line starts with me"},
+   {"/os: + match .99 1700 alice 1600 bob s8r14 R\n","R",".1",false,"me equals rated flag"},
+   {"/os: + match .99 1700 alice 1600 bob s8r14 R\n","s8r14",".1",false,"me equals match type"},
+   {"/os: + match .2 1700 tester 1600 bob s8r14 R\n","tester",".1",true,"first player is me"},
+   {"/os: + match .2 1700 alice 1600 tester s8r14 R \n","tester",".1",true,"second player is me with trailing space"},
+   {"/os: + match .1 1700 tester 1600 bob s8r14 R\n","tester",".1",false,"same playing_id"},
+   {"/os: + match .2 1700 tester 1600 bob s8r14 R","tester",".1",false,"incomplete line without newline"}
+  };
+  for(const auto &c:q){
+   GGSEvent e;memset(&e,0,sizeof e);e.buffer=(char*)c.buf;e.me=c.me;e.playing_id=c.id;
+   const bool got=ggs_next_match_told(&e);
+   printf("GGSNEXTLINE [%s]: got=%d (%d expected)\n",c.desc,got,c.expect);
+   bad+=(got!=c.expect);
+  }
+  if(bad)return 2;}
+ /* S3: GGS line reading with trailing whitespace on final board line and byte-level splits (LF and CRLF) */
+ else if(!strcmp(t,"ggsline")){
+  int ok=1;
+  static const char *const who="|edax (1500) * 1:00/0:00/0:20\n|opp (1500) O 1:00/0:00/0:20\n",
+   *const grid_sp="|\n|   A B C D E F G H\n| 1 - - - - - - - - 1 \n| 2 - - - - - - - - 2 \n| 3 - - - - - - - - 3 \n| 4 - - - O * - - - 4 \n| 5 - - - * O - - - 5 \n| 6 - - - - - - - - 6 \n| 7 - - - - - - - - 7 \n| 8 - - - - - - - - 8 \n|   A B C D E F G H\n|\n|* to move  \n";
+  char lf[3][2048],crlf[3][4096];
+  sprintf(lf[0],"/os: update .7.0 s8r14 K?\n| 1: F5/0.00/1.00\n%s%s",who,grid_sp);
+  sprintf(lf[1],"/os: join .7.0 s8r14 K?\n|0\n|move 0 --\n%s%s",who,grid_sp);
+  sprintf(lf[2],"/os: join .7.0 s8r14 K?\n|2\n%s%s|  1: F5/0.00/1.00\n|  2: D6/0.00/1.00\n%s%s",who,grid_sp,who,grid_sp);
+  for(int k=0;k<3;++k){
+   char *d=crlf[k];for(const char *s=lf[k];*s;++s){if(*s=='\n')*d++='\r';*d++=*s;}*d='\0';
+  }
+  /* 1) complete board with trailing spaces and NO next message */
+  for(int k=0;k<3;++k)for(int cr=0;cr<2;++cr){
+   const char *src=cr?crlf[k]:lf[k];
+   GGSEvent e;memset(&e,0,sizeof e);lock_init(&e);e.loop=true;e.time=real_clock()-60000;e.buffer=(char*)calloc(1,4096);strcpy(e.buffer,src);
+   Text x;text_init(&x);GGSBoard board;memset(&board,0,sizeof board);
+   const bool got=ggs_event_peek(&e,&x),parsed=got&&ggs_board(&board,&x);
+   printf("GGSLINE trailing space board %d (%s) alone: peek=%d parsed=%d (1 expected)\n",k,cr?"CRLF":"LF",got,parsed);
+   ok=ok&&parsed;text_free(&x);ggs_MBR_free(&board);free(e.buffer);lock_free(&e);
+  }
+  /* 2) cut at EVERY single byte boundary (LF and CRLF, including between \\r and \\n) */
+  for(int k=0;k<3;++k)for(int cr=0;cr<2;++cr){
+   const char *src=cr?crlf[k]:lf[k];const int size=(int)strlen(src);int early=0,lost=0;
+   for(int cut=1;cut<size;++cut){
+    GGSEvent e;memset(&e,0,sizeof e);lock_init(&e);e.loop=true;e.time=real_clock()-60000;e.buffer=(char*)calloc(1,8192);memcpy(e.buffer,src,cut);
+    Text x;text_init(&x);GGSBoard board;memset(&board,0,sizeof board);
+    if(ggs_event_peek(&e,&x)){++early;text_free(&x);}
+    strcat(e.buffer,src+cut);
+    if(!ggs_event_peek(&e,&x)||!ggs_board(&board,&x))++lost;
+    text_free(&x);ggs_MBR_free(&board);free(e.buffer);lock_free(&e);
+   }
+   printf("GGSLINE board %d (%s) byte-split (%d cuts): early=%d lost=%d (0 expected)\n",k,cr?"CRLF":"LF",size-1,early,lost);
+   ok=ok&&!early&&!lost;
+  }
+  if(!ok)return 2;}
+ /* S5: hash_feed at the same depth & selectivity with a conflicting value must not leave lower > upper */
+ else if(!strcmp(t,"feedbounds")){
+  Search s;init_search(&s,1);Board b;board_init(&b);const unsigned long long h=board_get_hash_code(&b);
+  int bad=0;
+  static const struct{int lo0,up0,lo1,up1,elo,eup;const char *desc;}q[]={
+   {4,4,-2,-2,-2,-2,"exact 4 then feed -2"},
+   {-2,-2,4,4,4,4,"exact -2 then feed 4"},
+   {4,64,-64,0,-64,0,"disjoint [4,64] then [-64,0]"},
+   {-64,64,-2,2,-2,2,"consistent [-64,64] then [-2,2]"},
+   {-4,4,0,64,0,4,"overlapping [-4,4] then [0,64]"}
+  };
+  for(const auto &c:q){
+   hash_cleanup(&s.hash_table);
+   HashStoreData d0,d1;memset(&d0,0,sizeof d0);memset(&d1,0,sizeof d1);
+   d0.data.wl.c.depth=10;d0.data.wl.c.selectivity=NO_SELECTIVITY-1;d0.data.lower=(signed char)c.lo0;d0.data.upper=(signed char)c.up0;d0.data.move[0]=F5;d0.data.move[1]=NOMOVE;
+   d1.data.wl.c.depth=10;d1.data.wl.c.selectivity=NO_SELECTIVITY-1;d1.data.lower=(signed char)c.lo1;d1.data.upper=(signed char)c.up1;d1.data.move[0]=D6;d1.data.move[1]=NOMOVE;
+   hash_feed(&s.hash_table,&b,h,&d0);
+   hash_feed(&s.hash_table,&b,h,&d1);
+   HashData got;const bool found=hash_get(&s.hash_table,&b,h,&got);
+   const bool ok=found&&got.lower<=got.upper&&got.lower==c.elo&&got.upper==c.eup;
+   printf("FEEDBOUNDS [%s]: found=%d [%d,%d] ([%d,%d] expected)\n",c.desc,found,(int)got.lower,(int)got.upper,c.elo,c.eup);
+   bad+=!ok;
+  }
+  search_free(&s);if(bad)return 2;}
+ /* S6: damaged book with illegal PASS or game-over PASS must not feed PASS into hash or hang next search */
+ else if(!strcmp(t,"feedpassloop")){
+  Search s;init_search(&s,1);int bad=0;
+  /* 1) initial board with a damaged PASS link (higher score than legal moves) */
+  {Book b={};b.search=&s;book_init(&b);b.options.n_empties=40;Board root;board_init(&root);
+   Position p;position_init(&p);p.board=root;p.level=2;p.score.value=p.score.lower=p.score.upper=10;position_unique(&p);
+   book_add(&b,&p);Link l;l.move=PASS;l.score=64;position_add_link(book_probe(&b,&root),&l);
+   hash_cleanup(&s.hash_table);hash_cleanup(&s.pv_table);
+   book_feed_hash(&b,&root,&s);
+   HashData dh,dp;const bool fh=hash_get_from_board(&s.hash_table,&root,&dh),fp=hash_get_from_board(&s.pv_table,&root,&dp);
+   const bool no_pass=(!fh||dh.move[0]!=PASS)&&(!fp||dp.move[0]!=PASS);
+   printf("FEEDPASSLOOP initial board damaged PASS: in_hash=%d move=%d, in_pv=%d move=%d (PASS=%d forbidden)\n",
+    fh,fh?(int)dh.move[0]:-1,fp,fp?(int)dp.move[0]:-1,(int)PASS);
+   bad+=!no_pass;
+   if(no_pass){
+    search_set_board(&s,&root,BLACK);search_set_level(&s,2,60);s.options.keep_date=true;s.options.verbosity=0;
+    search_run(&s);
+    const bool legal=(s.result->move<64&&((ref_moves(root)>>s.result->move)&1));
+    printf("FEEDPASSLOOP search after feed-hash: move=%d legal=%d (1 expected)\n",s.result->move,legal);
+    bad+=!legal;
+   }
+   book_free(&b);}
+  /* 2) game-over board with a damaged PASS link */
+  {Book b={};b.search=&s;book_init(&b);b.options.n_empties=0;Board over={~0ULL,0ULL};
+   Position p;position_init(&p);p.board=over;p.level=2;p.score.value=p.score.lower=p.score.upper=64;position_unique(&p);
+   book_add(&b,&p);Link l;l.move=PASS;l.score=64;position_add_link(book_probe(&b,&over),&l);
+   hash_cleanup(&s.hash_table);hash_cleanup(&s.pv_table);
+   book_feed_hash(&b,&over,&s);
+   HashData dh,dp;const bool fh=hash_get_from_board(&s.hash_table,&over,&dh),fp=hash_get_from_board(&s.pv_table,&over,&dp);
+   const bool no_pass=(!fh||dh.move[0]==NOMOVE)&&(!fp||dp.move[0]==NOMOVE);
+   printf("FEEDPASSLOOP game-over board damaged PASS: in_hash=%d move=%d, in_pv=%d move=%d (NOMOVE=%d expected)\n",
+    fh,fh?(int)dh.move[0]:-1,fp,fp?(int)dp.move[0]:-1,(int)NOMOVE);
+   bad+=!no_pass;book_free(&b);}
+  search_free(&s);if(bad)return 2;}
+ /* S8: Windows text/sgf file with character 26 between games is incomplete and must not be replaced by base_save */
+ else if(!strcmp(t,"textctrlz")){
+  int bad=0;
+#ifdef _WIN32
+  static const char *const name[2]={"audit-ctrlz.txt","audit-ctrlz.sgf"},
+   *const game[2]={"F5D6C3D3C4\n","(;GM[2]SZ[8];B[f5];W[d6];B[c3];W[d3])\n"};
+  for(int k=0;k<2;++k){
+   FILE *f;OPEN(f,name[k],"wb");
+   for(int i=0;i<3;++i)fputs(game[k],f);
+   fputc(26,f);
+   for(int i=0;i<5;++i)fputs(game[k],f);
+   fclose(f);
+   OPEN(f,name[k],"rb");fseek(f,0,SEEK_END);const long sz0=ftell(f);rewind(f);
+   char *buf0=(char*)malloc(sz0);if(!buf0){fclose(f);return 2;}
+   fread(buf0,1,sz0,f);fclose(f);
+   Base b;base_init(&b);
+   if(!capture_begin(2))return 2;
+   const bool loaded=base_load(&b,name[k]);
+   free(capture_end());
+   base_free(&b);
+   Base extra;base_init(&extra);Game g;game_init(&g);text_to_game("f5f6",&g);base_append(&extra,&g);
+   if(!capture_begin(2))return 2;
+   const bool saved=base_save(&extra,name[k]);
+   free(capture_end());
+   base_free(&extra);
+   OPEN(f,name[k],"rb");fseek(f,0,SEEK_END);const long sz1=ftell(f);rewind(f);
+   char *buf1=(char*)malloc(sz1>0?sz1:1);if(!buf1){fclose(f);free(buf0);return 2;}
+   fread(buf1,1,sz1,f);fclose(f);
+   const bool kept=(sz0==sz1&&memcmp(buf0,buf1,sz0)==0);
+   printf("TEXTCTRLZ %s: loaded=%d (0 expected), saved=%d (0 expected), kept=%d (1 expected), size %ld->%ld\n",
+    name[k],loaded,saved,kept,sz0,sz1);
+   bad+=(loaded||saved||!kept);
+   free(buf0);free(buf1);remove(name[k]);
+  }
+  /* a character 26 at the very end (as old DOS programs put) has no game after it: the file loads, and its games are kept when some are added */
+  for(int k=0;k<2;++k){
+   FILE *f;OPEN(f,name[k],"wb");for(int i=0;i<3;++i)fputs(game[k],f);fputs("\x1a\r\n",f);fclose(f);
+   Base b;base_init(&b);const bool loaded=base_load(&b,name[k]);const int n0=b.n_games;base_free(&b);
+   Base extra;base_init(&extra);Game g;game_init(&g);text_to_game("f5f6",&g);base_append(&extra,&g);
+   const bool saved=base_save(&extra,name[k]);base_free(&extra);
+   base_init(&b);const bool loaded2=base_load(&b,name[k]);const int n1=b.n_games;base_free(&b);
+   printf("TEXTCTRLZ at the end %s: loaded=%d (%d), saved=%d, after=%d (%d)\n",name[k],loaded,n0,saved,loaded2,n1);
+   bad+=!(loaded&&n0==3&&saved&&loaded2&&n1==4);remove(name[k]);
+  }
+  /* normal CRLF files without char 26 (both small and > 4096 bytes) must still load and append */
+  static const char *const cname[2]={"audit-crlf.txt","audit-crlf.sgf"};
+  for(int k=0;k<2;++k)for(int big=0;big<2;++big){
+   FILE *f;OPEN(f,cname[k],"wb");
+   const int count=big?400:3;
+   for(int i=0;i<count;++i){
+    for(const char *s=game[k];*s;++s){if(*s=='\n')fputc('\r',f);fputc(*s,f);}
+   }
+   fclose(f);
+   Base b;base_init(&b);const bool loaded=base_load(&b,cname[k]);const int n0=b.n_games;base_free(&b);
+   Base extra;base_init(&extra);Game g;game_init(&g);text_to_game("f5f6",&g);base_append(&extra,&g);
+   const bool saved=base_save(&extra,cname[k]);base_free(&extra);
+   base_init(&b);const bool loaded2=base_load(&b,cname[k]);const int n1=b.n_games;base_free(&b);
+   printf("TEXTCTRLZ normal CRLF %s (%d): loaded=%d (%d), saved=%d, after=%d (%d)\n",
+    cname[k],count,loaded,n0,saved,loaded2,n1);
+   bad+=(!loaded||n0!=count||!saved||!loaded2||n1!=count+1);
+   remove(cname[k]);
+  }
+#else
+  puts("TEXTCTRLZ skipped on non-Windows");
+#endif
+  if(bad)return 2;}
+ /* S9: play_save writes to a temp file and replaces only after write+close succeed (never truncates existing file first) */
+ else if(!strcmp(t,"playsave")){
+  init_engine(1);UI *ui=ui_new();Play *play=ui->play;play_init(play,&ui->book);play_new(play);
+  play_game(play,"f5d6c3d3c4");
+  int bad=0;
+  static const char *const files[]={"audit-playsave.txt","audit-playsave.sgf","audit-playsave.edx"};
+#ifdef _WIN32
+  for(const char *name:files){
+   const char *sentinel="KEEP-ORIGINAL-GAME\n";
+   FILE *f;OPEN(f,name,"wb");fputs(sentinel,f);fclose(f);
+   /* hold file allowing write but NOT delete/rename: direct fopen("w") truncates it, temp+file_replace leaves it intact */
+   HANDLE h=CreateFileA(name,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+   if(h==INVALID_HANDLE_VALUE)return 2;
+   if(!capture_begin(2))return 2;
+   play_save(play,name);
+   free(capture_end());
+   CloseHandle(h);
+   char buf[64]={0};OPEN(f,name,"rb");const size_t n=fread(buf,1,sizeof buf-1,f);fclose(f);
+   const bool kept=(n==strlen(sentinel)&&memcmp(buf,sentinel,n)==0);
+   printf("PLAYSAVE protected %s: kept=%d (1 expected)\n",name,kept);
+   bad+=!kept;
+   remove(name);
+  }
+#endif
+  /* normal save + roundtrip load */
+  static const char *const rt[]={"audit-playsave.txt","audit-playsave.sgf","audit-playsave.ggf","audit-playsave.pgn","audit-playsave.edx"};
+  for(const char *name:rt){
+   remove(name);play_save(play,name);
+   Play check;play_init(&check,&ui->book);play_new(&check);
+   const bool ok=play_load(&check,name)&&check.n_game==play->n_game;
+   printf("PLAYSAVE roundtrip %s: ok=%d (%d moves)\n",name,ok,check.n_game);
+   bad+=!ok;play_free(&check);remove(name);
+  }
+  play_free(play);ui_delete(ui);if(bad)return 2;}
+ /* H1: search_check_timeout time_ext branch must acquire master->clock_set */
+ else if(!strcmp(t,"timeextlock")){
+  Search s;init_search(&s,1);Board b;board_init(&b);search_set_board(&s,&b,BLACK);
+  search_set_move_time_limit(&s,1000,3000);
+  long long (*const clock0)(void)=time_clock;
+  clock_list[0]=0;clock_i=0;clock_n=1;time_clock=clock_of_list;
+  s.stop=RUNNING;s.time.spent=0;search_time_init(&s);s.result->depth=0;
+  clock_list[0]=s.time.extra+1;clock_i=0;clock_n=1;
+  struct Arg{Search *s;volatile bool done;}arg={&s,false};
+  const auto worker=[](void *v)->void*{Arg *a=(Arg*)v;search_check_timeout(a->s);ybwc_store(&a->done,true);return NULL;};
+  lock(s.clock_set);
+  Thread th;if(!thread_create(&th,worker,&arg)){unlock(s.clock_set);time_clock=clock0;search_free(&s);return 2;}
+  relax(50);
+  const bool raced=(ybwc_load(&arg.done)||s.time.extended);
+  s.time.extra=5000;
+  unlock(s.clock_set);
+  thread_join(th);
+  const bool clean=(!raced&&ybwc_load(&arg.done)&&!s.time.extended&&s.stop==RUNNING);
+  /* now verify extension still works when unlocked and t > extra */
+  s.time.extra=990;clock_list[0]=991;clock_i=0;clock_n=1;
+  search_check_timeout(&s);
+  const bool extended=(s.time.extended&&s.time.extra>1000&&s.stop==RUNNING);
+  time_clock=clock0;
+  printf("TIMEEXTLOCK raced_under_lock=%d (0 expected), clean_after_reset=%d (1 expected), extended_when_due=%d (1 expected)\n",
+   raced,clean,extended);
+  search_free(&s);if(!clean||!extended)return 2;}
  else return 1;
  return 0;
 }

@@ -483,6 +483,10 @@ static void hash_reset(Hash *hash, HashStoreData *storedata)
 	if (hash->data.wl.us.selectivity_depth == storedata->data.wl.us.selectivity_depth) {
 		if (hash->data.lower < storedata->data.lower) hash->data.lower = storedata->data.lower;
 		if (hash->data.upper > storedata->data.upper) hash->data.upper = storedata->data.upper;
+		if (hash->data.lower > hash->data.upper) {
+			hash->data.lower = storedata->data.lower;
+			hash->data.upper = storedata->data.upper;
+		}
 	} else {
 		hash->data.lower = storedata->data.lower;
 		hash->data.upper = storedata->data.upper;
