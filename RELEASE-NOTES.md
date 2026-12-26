@@ -115,6 +115,8 @@ The fixes to shared functionality are the same as in [v4.5.5-nikque.38 of the C 
 **Notes**
 
 - The depth and the selectivity of a progress line are now those of the last search in which all the moves were searched. For example, during a 100% search the line shows `18@95%`.
+- The five Windows x64 and x86 executables and the three DLLs are PGO builds.
+- The two Android executables and the two Android libraries are built without PGO, as in heath.25.
 
 **Not checked**: running on macOS, Android and Windows on ARM.
 

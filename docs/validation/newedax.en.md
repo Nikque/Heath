@@ -57,7 +57,7 @@ Tests:
 - On Linux, when a text was sent just after the GGS connection was lost, v4.5.5-heath.25 was ended by SIGPIPE in 3 of 3 trials. This version ended with exit code 0 in all 3.
 - With the memory limited to 180 MB so that `.nnlo` could not be loaded, v4.5.5-heath.25 printed one warning and searched without one of its networks. This version waits 5 s, then ends with the reason.
 
-Builds: 14 `vc-*` targets on Windows (x64, x86, ARM64, DLL), 4 clang targets, and 3 targets with g++ 14 on Linux (x86-64, v3 and v4) were built. `vc-x86-avx2` could not be built in v4.5.5-heath.25. `vc-x86-mmx` still gives its former warnings (C4730, C4799).
+Builds: 14 `vc-*` targets on Windows (x64, x86, ARM64, DLL), 4 clang targets, and 3 targets with g++ 13 and g++ 14 on Linux (x86-64, v3 and v4) were built. `vc-x86-avx2` could not be built in v4.5.5-heath.25. `vc-x86-mmx` still gives its former warnings (C4730, C4799).
 
 Evaluation data: `eval.dat` and the four files next to it are the same as in the ZIP of v4.5.5-heath.25 (checked by SHA-256).
 
