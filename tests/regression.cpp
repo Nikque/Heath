@@ -1,4 +1,5 @@
 #define main edax_original_main
+#define BOOK_FEED_HASH_MOST 100000 /* (book feed-hash follows every line up to this number: a small book is large here) */
 #include "../src/all.cpp"
 #undef main
 #include "stabwindow-reference.h"
@@ -321,6 +322,40 @@ static void case_observer(Result *r){
 static void *case_wait(void *v){node_wait_slaves((Node*)v);return NULL;}
 /* a thread that ends the program when a case does not end */
 static void *case_watch(void *v){relax(10000);printf("%s does not end\n",(const char*)v);exit(2);return NULL;}
+/* the memory that the process may still take, in bytes (-1: no limit). false: this system has no such limit */
+#ifdef _WIN32
+#include <psapi.h>
+static bool memory_left(long long left){
+ static HANDLE job;if(!job&&(!(job=CreateJobObjectA(NULL,NULL))||!AssignProcessToJobObject(job,GetCurrentProcess()))){job=NULL;return false;}
+ PROCESS_MEMORY_COUNTERS m;memset(&m,0,sizeof m);if(!K32GetProcessMemoryInfo(GetCurrentProcess(),&m,sizeof m))return false;
+ JOBOBJECT_EXTENDED_LIMIT_INFORMATION i;memset(&i,0,sizeof i);if(left>=0){i.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_PROCESS_MEMORY;i.ProcessMemoryLimit=m.PagefileUsage+(size_t)left;}
+ return SetInformationJobObject(job,JobObjectExtendedLimitInformation,&i,sizeof i)!=0;}
+#elif defined(__linux__)
+#include <sys/resource.h>
+static bool memory_left(long long left){
+ struct rlimit r;if(getrlimit(RLIMIT_AS,&r))return false;long long pages=0;FILE *f=fopen("/proc/self/statm","r");if(!f)return false;const int n=fscanf(f,"%lld",&pages);fclose(f);if(n!=1)return false;
+ r.rlim_cur=left<0?r.rlim_max:(rlim_t)(pages*sysconf(_SC_PAGESIZE)+left);return setrlimit(RLIMIT_AS,&r)==0;}
+#else
+static bool memory_left(long long){return false;}
+#endif
+/* a book of the positions of games at random from the start, with their links and a leaf, without any search */
+static void many_positions(Book *b,Search *s,const unsigned int most,const int plies){
+ b->search=s;book_init(b);b->options.level=2;b->options.n_empties=60-plies;const int info0=options.verbosity;options.verbosity=0;
+ while(b->n_nodes<most){Board x;board_init(&x);for(int i=0;i<=plies;++i){Position p;position_init(&p);p.board=x;p.level=2;p.score.value=(signed char)((int)(rr()%9)-4);p.score.lower=p.score.upper=p.score.value;position_unique(&p);if(!book_probe(b,&x)&&book_add(b,&p)<=0)return;const unsigned long long m=ref_moves(x);if(!m)break;x=ref_next(x,random_move(m));}}
+ book_link(b);PositionArray *a;Position *p;Link *l;
+ foreach_position(p,a,b){unsigned long long m=ref_moves(p->board);foreach_link(l,p)if(l->move<64)m&=~(1ULL<<l->move);if(m){p->leaf.move=(unsigned char)random_move(m);p->leaf.score=p->score.value;}}
+ book_negamax(b);options.verbosity=info0;}
+static void no_observer(Result*){}
+/* a "join" of GGS: the game of a match that goes on, after the connection was cut. n moves of the list are told, the board is the one of the whole game */
+static void ggs_join_told(GGSClient *c,const char *id,const char *type,const char *const *move,int n_told,int n,const char *clock){
+ static char buffer[64][80];Text x;text_init(&x);int l=0;Board b;board_init(&b);int turn=BLACK;
+ const auto put=[&](const char *fmt,auto... v){snprintf(buffer[l],80,fmt,v...);text_add_line(&x,buffer[l]);++l;};
+ const auto grid=[&](){put("|");put("|   A B C D E F G H");for(int y=0;y<8;++y){char r[17];for(int k=0;k<8;++k){const unsigned long long q=1ULL<<(8*y+k);const bool mine=(b.player&q)!=0;r[2*k]=!((b.player|b.opponent)&q)?'-':mine==(turn==BLACK)?'*':'O';r[2*k+1]=' ';}r[15]=0;put("| %d %s %d",y+1,r,y+1);}put("|   A B C D E F G H");put("|");put("|%c to move",turn==BLACK?'*':'O');};
+ const auto who=[&](){put("|edax (1500) * %s",clock);put("|opp (1500) O %s",clock);};
+ put("/os: join %s %s K?",id,type);put("|%d",n_told);if(n_told){who();grid();}for(int i=0;i<n_told;++i)put("| %2d: %s/0.00/1.00",i+1,move[i]);
+ for(int i=0;i<n;++i){Move m;int k=string_to_coordinate(move[i]);if(board_get_move_flip(&b,k,&m)){board_update(&b,&m);turn^=1;}}
+ if(!n_told)put("|move %d %s",n,n?move[n-1]:"--");
+ who();grid();if(!ggs_board(c->board,&x))printf("FAIL: the join is not read\n");free((void*)x.line);}
 static int case_of_26(const char *t)
 {
  /* a search stopped by its time never tells a wrong score at 100%, at its end or (verbosity 3) on the way. The clock is the count of the nodes: the same with every computer */
@@ -502,6 +537,75 @@ static int case_of_26(const char *t)
    search_set_move_time(s,1);engine_endgame_search(e,board_to_string(&b,BLACK,text),-64,64,100);++n; /* (stopped after 100 readings of the clock) */
    stale+=(!(ref_moves(b)&x_to_bit(s->result->move))||(s->result->selectivity>=NO_SELECTIVITY&&s->result->depth>=12));}
   time_clock=clock0;engine_free(e->search);free(e);printf("CASSIOSTOP %d searches stopped at once: the result of the position before %d times (0 expected)\n",n,stale);if(stale)return 2;}
+ /* book feed-hash: the passes of a damaged book that lead back to a position do not use up the stack */
+ else if(!strcmp(t,"feedcycle")){
+  Search s;init_search(&s,1);int bad=0;
+  for(int k=0;k<2;++k){ /* the start leads to itself (its symmetry), then two positions to each other, with other moves */
+   Book b={};b.search=&s;book_init(&b);b.options.n_empties=40;Board x;board_init(&x);if(k)for(int i=0;i<9;++i){const unsigned long long m=ref_moves(x);if(m)x=ref_next(x,random_move(m));}
+   Board q[8];int n=0;q[n++]=x;if(k){q[n++]={x.opponent,x.player};for(int i=0;i<2;++i)for(int l=0;l<3;++l){const unsigned long long m=ref_moves(q[i]);if(m)q[n++]=ref_next(q[i],random_move(m));}}
+   for(int i=0;i<n;++i){Position p;position_init(&p);p.board=q[i];p.level=2;p.score.value=p.score.lower=p.score.upper=(signed char)i;position_unique(&p);if(!book_probe(&b,q+i))book_add(&b,&p);}
+   options.verbosity=0;book_link(&b);for(int i=0;i<=k;++i){Link l;l.move=PASS;l.score=1;position_add_link(book_probe(&b,q+i),&l);}
+   hash_cleanup(&s.hash_table);const long long t0=real_clock();book_feed_hash(&b,q,&s);HashData d;const bool found=hash_get_from_board(&s.hash_table,q,&d)&&d.lower==book_probe(&b,q)->score.value;
+   printf("FEEDCYCLE %u positions, the first one is in the hash table: %d (1 expected), %lld ms\n",b.n_nodes,found,real_clock()-t0);bad+=!found;book_free(&b);}
+  search_free(&s);if(bad)return 2;}
+ /* book feed-hash: with too little memory for a large book the program goes on, and the book can still learn */
+ else if(!strcmp(t,"feedmemory")){
+  Search s;init_search(&s,1);options.hash_table_size=20;search_resize_hashtable(&s);Book b={};many_positions(&b,&s,120000,11);Board x;board_init(&x);int bad=0,n=0;
+  for(int k=0;k<8;++k){hash_cleanup(&s.hash_table);if(!memory_left(k<7?(1LL<<17)<<k:-1)){puts("FEEDMEMORY no limit of memory on this system");break;}
+   book_feed_hash(&b,&x,&s);const bool failed=b.failed;memory_left(-1);HashData d;const Position *const p=book_probe(&b,&x);const bool found=hash_get_from_board(&s.hash_table,&x,&d),good=!found||d.lower==p->score.value;++n;bad+=failed||!good||(k==7&&!found);
+   printf("FEEDMEMORY %u positions, %s: the book has failed: %d (0 expected), the start is in the hash table: %d, with its value: %d\n",b.n_nodes,k<7?"little memory":"no limit",failed,found,good);}
+  printf("FEEDMEMORY %d times, wrong: %d (0 expected)\n",n,bad);book_free(&b);search_free(&s);if(bad)return 2;}
+ /* book deviate export: with too little memory the former file is kept, or the new one is whole */
+ else if(!strcmp(t,"exportmemory")){
+  Search s;init_search(&s,1);Book b={};many_positions(&b,&s,60000,11);Board x;board_init(&x);int bad=0,whole=0,kept=0;const char *const file="audit-export.txt";
+  const auto sum=[&](unsigned long long *n){FILE *f=fopen(file,"rb");unsigned long long h=1469598103934665603ULL;*n=0;if(!f)return h;for(int c;(c=fgetc(f))!=EOF;++*n)h=(h^(unsigned)c)*1099511628211ULL;fclose(f);return h;};
+  const auto keep=[&](){FILE *f=fopen(file,"wb");if(f){fputs("KEEP",f);fclose(f);}};
+  for(int base=1;base<=3;++base){
+   unsigned long long n0,n1,n;keep();const unsigned long long h0=sum(&n0);if(!capture_begin(1))return 2;const long long lines=book_deviate_export(&b,&x,NULL,base,3,6,file,BOOK_EXPORT_ALL);free(capture_end());const unsigned long long h1=sum(&n1);
+   for(int k=0;k<40;++k){keep();book_analysis_end();
+    if(!capture_begin(1))return 2;const bool limit=memory_left(k*(k<16?1LL<<16:1LL<<20));const long long told=book_deviate_export(&b,&x,NULL,base,3,6,file,BOOK_EXPORT_ALL);memory_left(-1);free(capture_end());if(!limit)break;
+    const unsigned long long h=sum(&n);const bool is_kept=(told<0&&h==h0&&n==n0),is_whole=(told==lines&&h==h1&&n==n1);kept+=is_kept;whole+=is_whole;if(!is_kept&&!is_whole){++bad;printf("EXPORTMEMORY deviate%d, step %d: %lld lines told (%lld expected), %llu bytes in the file (%llu or %llu expected)\n",base,k,told,lines,n,n0,n1);}}
+   printf("EXPORTMEMORY deviate%d: %lld lines, %llu bytes\n",base,lines,n1);if(lines<100)++bad;}
+  remove(file);printf("EXPORTMEMORY the former file is kept %d times, the new one is whole %d times, neither: %d (0 expected)\n",kept,whole,bad);book_free(&b);search_free(&s);if(bad||!whole)return 2;}
+ /* the pondering ends while the move that it searched is asked: the move is found, and the play waits */
+ else if(!strcmp(t,"ponderhit")){
+  init_engine(1);options.can_ponder=true;options.level=6;options.book_allowed=false;UI *ui=ui_new();Play *play=ui->play;play_init(play,&ui->book);play_new(play);search_set_observer(&play->search,no_observer);int bad=0,hit=0;
+  for(int i=0;i<100;++i){
+   Board b=late_board(20+i%30);if(!ref_moves(b))continue;play->board=b;play->player=BLACK;search_cleanup(&play->search);play_ponder(play);while(play->state==IS_PONDERING&&!play_is_pondered(play,&b))cpu_pause();
+   for(int k=rr()%2000;k>0;--k)cpu_pause();hit+=play_is_pondered(play,&b);play_go(play,false);bad+=play->state!=IS_WAITING||!(ref_moves(b)>>play->result.move&1);}
+  printf("PONDERHIT %d moves asked while their position was pondered, wrong: %d (0 expected)\n",hit,bad);play_free(play);ui_delete(ui);if(bad||!hit)return 2;}
+ /* with Windows a text or sgf file ends at a character 26 (Ctrl-Z); the C library reads 4096 bytes at a time: the next ones begin with a game here.
+    A mark of UTF-8 at the beginning is skipped */
+ else if(!strcmp(t,"textend")){
+  int bad=0;static const char *const name[2]={"audit-end.txt","audit-end.sgf"},*const game[2]={"F5D6C3D3C4\n","(;GM[2]SZ[8];B[f5];W[d6];B[c3];W[d3])\n"};
+  for(int k=0;k<2;++k)for(int whole=0;whole<2;++whole){FILE *f;OPEN(f,name[k],"wb");if(whole)fputs("\xEF\xBB\xBF",f);for(int i=0;i<3;++i)fputs(game[k],f);if(!whole){fputc(26,f);while((4096-ftell(f))%(long)strlen(game[k]))fputc('\n',f);}for(int i=0;i<2000;++i)fputs(game[k],f);fclose(f);
+   Base b;base_init(&b);if(!capture_begin(2))return 2;base_load(&b,name[k]);free(capture_end());const int n=b.n_games,expected=whole?2003:3;printf("TEXTEND %s%s: %d games (%d expected)\n",name[k],whole?" without the character":"",n,expected);
+#ifdef _WIN32
+   bad+=n!=expected;
+#else
+   bad+=whole&&n!=expected;
+#endif
+base_free(&b);remove(name[k]);}
+  if(bad)return 2;}
+#ifndef BEFORE_26
+ /* GGS: after the connection was cut, the "join" of a game that goes on tells our match, its type and its board; the time added after each move is counted */
+ else if(!strcmp(t,"ggsjoin")){
+  init_engine(1);options.can_ponder=false;options.level=2;options.book_allowed=false;UI *ui=ui_new();play_init(ui->play,&ui->book);play_init(ui->play+1,&ui->book);play_new(ui->play);play_new(ui->play+1);int bad=0;
+  GGSClient *c=(GGSClient*)calloc(1,sizeof *c);if(!c)return 2;ui->ggs=c;c->me="edax";c->event.buffer=string_duplicate("");c->event.me=c->me;c->event.playing_id=c->playing_id;c->event.socket=-1;lock_init(&c->event);
+  static const char *const good[4]={"F5","D6","C3","D3"};
+  static const struct{const char *id,*type,*match;int told,n;bool wrong;}q[]={{".7.0","s8r14",".7",4,4,false},{".8.1","s8r14",".8",2,4,false},{".9","8r14",".9",3,4,false},{".10.0","s8",".10",0,0,false},{".7.0","s8r14",".7",4,4,true}};
+  for(const auto &j:q){
+   if(!capture_begin(1))return 2;ggs_join_told(c,j.id,j.type,good,j.told,j.n,"10:00/0:00/0:20");if(j.wrong)c->board->move_list[1]=D4;
+   Board b;char s2[80];sprintf(s2,"%.64s %c",c->board->board,c->board->turn);board_set(&b,s2);ui->play->result.n_nodes=0;ui_ggs_join(ui);free(capture_end());
+   /* (Edax is on turn: its move is not played yet) */
+   const bool same=board_equal(&ui->play->board,&b)&&ui->play->player==BLACK,match=c->is_playing&&!strcmp(c->playing_id,j.match),type=!memcmp(&c->playing_type,c->board->match_type,sizeof c->playing_type);
+   printf("GGSJOIN %s %s, %d moves told of %d%s: the board of GGS: %d, our match: %d (\"%s\"), its type: %d (1 expected)\n",j.id,j.type,j.told,j.n,j.wrong?" (one is wrong)":"",same,match,c->playing_id,type);bad+=!same||!match||!type;}
+  /* the clock shows 0 s, but 3 s are added after each move: 1 s at least is left at each move, by our own count too */
+  options.play_type=EDAX_TIME_PER_GAME;options.level=60;long long least=9999;
+  for(int k=0;k<12;++k){if(!capture_begin(1))return 2;ggs_join_told(c,".11","8",good,4,4,k?"0:00/0:03/0:00":"0:01/0:03/0:00");const long long t0=real_clock();ui_ggs_join(ui);const long long left=ui->play->time[BLACK].left+real_clock()-t0;free(capture_end());if(left<least)least=left;}
+  printf("GGSJOIN the least time of 12 moves with 3 s added each: %lld ms (990 or more expected)\n",least);bad+=least<990;
+  play_free(ui->play);play_free(ui->play+1);free(c->event.buffer);free(c);ui_delete(ui);if(bad)return 2;}
+#endif
  /* GGS: a board whose rest comes late is not given up; a line that is no board still is */
  else if(!strcmp(t,"ggscut")){
   int ok=1;static const char *const who="|edax (1500) * 1:00/0:00/0:20\n|opp (1500) O 1:00/0:00/0:20\n",
