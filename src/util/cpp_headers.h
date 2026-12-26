@@ -19,6 +19,7 @@
 #include <functional>
 #include <new>
 #include <utility>
+#include <vector>
 #include <type_traits>
 
 /** A function the compiler must inline (a template made for a constant: no call left). */

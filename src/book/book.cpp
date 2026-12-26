@@ -2941,6 +2941,28 @@ static void position_enhance(Position *position, Book *book)
 	}
 }
 
+/** book feed-hash follows every line of the book as long as it goes through fewer positions than this (some seconds) */
+#ifndef BOOK_FEED_HASH_MOST
+#define BOOK_FEED_HASH_MOST 8000000
+#endif
+
+/** @brief Store a position of the book in the hash tables: its value, and its best move (or NOMOVE). */
+static void position_feed_hash(const Position *position, const Board *board, const int move, const bool is_pv, Search *search)
+{
+	const int n_empties = board_count_empties(&position->board);
+	const unsigned long long hash_code = board_get_hash_code(board);
+	HashStoreData hash_data;
+
+	hash_data.data.wl.c.depth = LEVEL[position->level][n_empties].depth;
+	// The value of a book position is the best of what its moves and its leaf say, which may come from lower levels: it
+	// is never stored as exact (100 %), even when its bounds meet (they are widened by error margins, which guarantee nothing)
+	hash_data.data.wl.c.selectivity = MIN(LEVEL[position->level][n_empties].selectivity, NO_SELECTIVITY - 1);
+	hash_data.data.lower = hash_data.data.upper = position->score.value;
+	hash_data.data.move[0] = move;
+	hash_feed(&search->hash_table, board, hash_code, &hash_data);
+	if (is_pv) hash_feed(&search->pv_table, board, hash_code, &hash_data);
+}
+
 /**
  * @brief Feed hash from a position.
  *
@@ -2950,39 +2972,69 @@ static void position_enhance(Position *position, Book *book)
  * @param book Opening book.
  * @param search Hashtables container.
  * @param is_pv Flag to tell if the position is from the principal variation.
+ * @param left Number of positions that may still be gone through (0: nothing more is stored).
  */
-static void board_feed_hash(Board *board, const Book *book, Search *search, const bool is_pv)
+static void board_feed_hash(Board *board, const Book *book, Search *search, const bool is_pv, int *left)
 {
-	Position *position;
-	const unsigned long long hash_code = board_get_hash_code(board);
-	MoveList movelist;
-	Move *m;
-	HashStoreData hash_data;
+	const Position *const position = (*left > 0) ? book_probe(book, board) : NULL;
 
-	position = book_probe(book, board);
 	if (position) {
-		const int n_empties = board_count_empties(&position->board);
-		const int score = position->score.value;
+		MoveList movelist;
+		Move *m;
 		int move = NOMOVE;
 
-		hash_data.data.wl.c.depth = LEVEL[position->level][n_empties].depth;
-		// The value of a book position is the best of what its moves and its leaf say, which may come from lower levels: it
-		// is never stored as exact (100 %), even when its bounds meet (they are widened by error margins, which guarantee nothing)
-		hash_data.data.wl.c.selectivity = MIN(LEVEL[position->level][n_empties].selectivity, NO_SELECTIVITY - 1);
-
+		--*left;
 		position_get_moves(position, board, &movelist);
 		foreach_move(m, movelist) {
 			if (move == NOMOVE) move = m->x;
 			board_update(board, m);
-				board_feed_hash(board, book, search, is_pv && m->score == score);
+				board_feed_hash(board, book, search, is_pv && m->score == position->score.value, left);
 			board_restore(board, m);
 		}
-
-		hash_data.data.lower = hash_data.data.upper = score;
-		hash_data.data.move[0] = move;
-		hash_feed(&search->hash_table, board, hash_code, &hash_data);
-		if (is_pv) hash_feed(&search->pv_table, board, hash_code, &hash_data);
+		if (*left > 0) position_feed_hash(position, board, move, is_pv, search);
 	}
+}
+
+/**
+ * @brief Feed hash from a position of a large book: the positions nearest to it, each one once.
+ *
+ * They are found ply by ply, up to the size of the hash table, and stored from the last one to the first one: the table keeps the
+ * nearest ones.
+ *
+ * @param board Position to start from.
+ * @param book Opening book.
+ * @param search Hashtables container.
+ */
+static void book_feed_hash_nearest(const Board *board, const Book *book, Search *search)
+{
+	struct Item { Board board; const Position *position; int move; bool is_pv; };
+	const size_t most = MIN(search->hash_table.n_hash, 4000000);
+	std::vector<Item, HeapAllocator<Item>> items;
+	boost::unordered_flat_map<BookCountsKey, bool, BookCountsHash, std::equal_to<BookCountsKey>, HeapAllocator<std::pair<const BookCountsKey, bool>>> seen; // (true: as a position of the principal variation)
+
+	const auto add = [&](const Board &b, const bool is_pv) {
+		const Position *const position = book_probe(book, &b);
+		if (position == NULL) return;
+		const auto [it, is_new] = seen.try_emplace(BookCountsKey{b.player, b.opponent}, is_pv);
+		if (!is_new && (it->second || !is_pv)) return;
+		it->second = is_pv;
+		items.push_back({b, position, NOMOVE, is_pv});
+	};
+	add(*board, true);
+	for (size_t i = 0; i < items.size(); ++i) {
+		const Item item = items[i]; // (a copy: the array grows)
+		MoveList movelist;
+		Move *m;
+		position_get_moves(item.position, &item.board, &movelist);
+		foreach_move(m, movelist) {
+			if (items[i].move == NOMOVE) items[i].move = m->x;
+			if (items.size() >= most) break;
+			Board next = item.board;
+			board_update(&next, m);
+			add(next, item.is_pv && m->score == item.position->score.value);
+		}
+	}
+	for (size_t i = items.size(); i-- > 0; ) position_feed_hash(items[i].position, &items[i].board, items[i].move, items[i].is_pv, search);
 }
 
 /**
@@ -9488,6 +9540,9 @@ void book_stats(Book *book)
 
 /**
  * @brief feed hash table from the opening book.
+ *
+ * The lines that lead to the same positions are followed one by one, as long as they are not too many: up to v4.5.5-heath.25 this
+ * did not end with a large book. The positions nearest to the board are then stored, each one once.
  * 
  * @param book Opening book.
  * @param board Position to start from.
@@ -9495,7 +9550,10 @@ void book_stats(Book *book)
  */
 void book_feed_hash(const Book *book, Board *board, Search *search)
 {
-	board_feed_hash(board, book, search, true);
+	int left = BOOK_FEED_HASH_MOST;
+
+	board_feed_hash(board, book, search, true, &left);
+	if (left <= 0) book_feed_hash_nearest(board, book, search);
 }
 
 /*
