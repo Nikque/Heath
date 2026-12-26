@@ -604,7 +604,18 @@ bool game_read_checked(Game *game, FILE *f)
  */
 void game_write(const Game *game, FILE *f)
 {
-	fwrite(game, sizeof (Game), 1, f);
+	Game clean;
+
+	// (the rest of the names and the padding are 0: up to v4.5.5-heath.25 they were what the memory held, such as the names of another game)
+	memset(&clean, 0, sizeof clean);
+	clean.initial_board = game->initial_board;
+	clean.date.year = game->date.year; clean.date.month = game->date.month; clean.date.day = game->date.day;
+	clean.date.hour = game->date.hour; clean.date.minute = game->date.minute; clean.date.second = game->date.second;
+	for (int i = 0; i < 2; ++i) snprintf(clean.name[i], sizeof clean.name[i], "%.31s", game->name[i]);
+	memcpy(clean.move, game->move, sizeof clean.move);
+	clean.player = game->player;
+	clean.hash = game->hash;
+	fwrite(&clean, sizeof (Game), 1, f);
 }
 
 /**
@@ -1603,8 +1614,10 @@ void game_export_pgn(const Game *game, FILE *f)
 	fputc('\n', f);
 
 	player = game->player;
+	strcpy(s, "--"); // (a first move that cannot be played: up to v4.5.5-heath.25 what the memory held, such as a move of the game before)
 	for (i = j = k = 0; i < 60 && game->move[i] != NOMOVE; ++i, ++k) {
 		if (!can_move(board.player, board.opponent)) {
+			if (!can_move(board.opponent, board.player)) break; // (the game is over: up to v4.5.5-heath.25 passes were written for ever before a move that is left)
 			s[0] = 'p'; s[1] = 'a'; s[2] = 's'; s[3] = 's'; s[4] = '\0'; --i;
 			board_pass(&board);
 		} else if (game_update_board(&board, game->move[i])) {

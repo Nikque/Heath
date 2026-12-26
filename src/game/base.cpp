@@ -934,7 +934,14 @@ static int base_read_games(const char *file, bool (*take)(void*, const Game*), v
 	if (r == GAME_IMPORT_INCOMPLETE) ok = false;
 	// a binary file ends after its last game: a truncated or damaged game stops before (up to v4.5.5-nikque.15
 	// the games read until then were taken for the whole file)
-	if (load == base_import_edx && (!feof(f) || ftell(f) % (long) sizeof (Game) != 0)) ok = false;
+	if (load == base_import_edx) {
+#ifdef _WIN32	// (ftell() fails from 2 GB on: up to v4.5.5-heath.25 such a file was told as not read completely)
+		const long long size = _ftelli64(f);
+#else
+		const long long size = ftello(f);
+#endif
+		if (!feof(f) || size % (long long) sizeof (Game) != 0) ok = false;
+	}
 	// a wthor file holds the count of its games in its header: fewer games is a truncated file
 	if (ok && load == base_import_wthor && n_games < header.n_games) ok = false;
 	info("done (%d games loaded)\n", n_games);
