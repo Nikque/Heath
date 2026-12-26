@@ -812,12 +812,7 @@ typedef struct BaQueue {
 	long long n, size;
 } BaQueue;
 
-#ifdef BOOK_ANALYZE_TEST
-static long long ba_test_alloc_fail = -1; /**< allocations of the walks that succeed before one fails, -1: none fails (test builds) */
-#define BA_TEST_ALLOC_FAILS() (ba_test_alloc_fail >= 0 && ba_test_alloc_fail-- == 0)
-#else
-#define BA_TEST_ALLOC_FAILS() false
-#endif
+/* BA_TEST_ALLOC_FAILS is defined in book.cpp when BOOK_ANALYZE_TEST is set. */
 
 /** @return false if memory is exhausted, or if the item or its parent has a number that does not fit in BaItem.parent. */
 static bool ba_push(BaQueue *q, Position *p, const unsigned int idx, const long long parent, const int move, const int depth, const int loss)

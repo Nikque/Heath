@@ -180,25 +180,54 @@ static_assert(sizeof (void*) != 8 || sizeof (Position) == 40, "Position is 40 by
 /** 16-bit counts of a position whose counts are in the table of its book. */
 #define POSITION_COUNTS_IN_TABLE 0xFFFF
 
-/** Board as the key of the table of counts. */
-struct BookCountsKey {
-	unsigned long long player, opponent;
-	bool operator==(const BookCountsKey &k) const { return player == k.player && opponent == k.opponent; }
+#ifdef BOOK_ANALYZE_TEST
+static std::atomic<long long> ba_test_alloc_fail{-1}; /**< allocations that succeed before one fails, -1: none fails (test builds) */
+#define BA_TEST_ALLOC_FAILS() (ba_test_alloc_fail.load() >= 0 && ba_test_alloc_fail.fetch_sub(1) == 0)
+#else
+#define BA_TEST_ALLOC_FAILS() false
+#endif
+
+/** Entry of the table of counts (free when all 4 counts are 0). */
+struct CountsEntry {
+	Board board;
+	unsigned int count[4];
 };
 
-/** Hash of a board (board_get_hash_code mixes its bits). */
-struct BookCountsHash {
-	using is_avalanching = std::true_type;
-	size_t operator()(const BookCountsKey &k) const {
-		const Board b = {k.player, k.opponent};
-		return (size_t) board_get_hash_code(&b);
-	}
+/** Open-addressing table of counts (size is 0 or a power of 2). */
+struct CountsTable {
+	CountsEntry *entry;
+	unsigned int n, size;
 };
+
+static inline bool counts_entry_is_free(const CountsEntry *e)
+{
+	return (e->count[0] | e->count[1] | e->count[2] | e->count[3]) == 0;
+}
+
+/** @return the first place where the entry of a board may be (32 bits: every place of the largest table can be reached). */
+static inline unsigned int counts_place(const unsigned long long code, const unsigned int size)
+{
+	return (unsigned int) (code * 0x9E3779B97F4A7C15ull >> 32) & (size - 1);
+}
+
+/** @return the entry of a board, or the free one where it would be (the table must not be empty). */
+static CountsEntry* counts_find(const CountsTable *t, const Board *board, const unsigned long long code)
+{
+	unsigned int i = counts_place(code, t->size);
+	while (!counts_entry_is_free(t->entry + i) && !board_equal(&t->entry[i].board, board)) i = (i + 1) & (t->size - 1);
+	return t->entry + i;
+}
 
 /** Counts of the positions of a book that do not fit 16 bits. */
 struct BookCounts {
-	boost::unordered_flat_map<BookCountsKey, std::array<unsigned int, 4>, BookCountsHash, std::equal_to<BookCountsKey>,
-		HeapAllocator<std::pair<const BookCountsKey, std::array<unsigned int, 4>>>> map;
+	CountsTable table;
+	/** @return the number of positions whose counts are in the table. */
+	size_t size() const { return table.n; }
+	/** @return true if the counts of a board are in the table. */
+	bool has(const Board *board) const {
+		const unsigned long long code = board_get_hash_code(board);
+		return table.size && !counts_entry_is_free(counts_find(&table, board, code));
+	}
 };
 
 /** Lock of the tables of counts (they are rarely used: a lock for all of them). */
@@ -216,21 +245,57 @@ static inline bool position_counts_in_table(const Position *position)
 	return position->count[0] == POSITION_COUNTS_IN_TABLE;
 }
 
+/** @brief Write the 16-bit counts of a position. */
+static inline void position_put_counts(Position *position, const unsigned int w, const unsigned int d, const unsigned int l, const unsigned int n)
+{
+	position->count[0] = (unsigned short) w;
+	position->count[1] = (unsigned short) d;
+	position->count[2] = (unsigned short) l;
+	position->count[3] = (unsigned short) n;
+}
+
 /**
  * @brief Keep the counts of a board in the table of a book.
  * @param book Opening book.
  * @param board Unique board.
  * @param n Counts (wins, draws, losses, lines).
+ * @return false if the memory for the table of counts cannot be allocated.
  */
-static void book_counts_put(Book *book, const Board *board, const unsigned int n[4])
+static bool book_counts_put(Book *book, const Board *board, const unsigned int n[4])
 {
+	const unsigned long long code = board_get_hash_code(board);
 	BookCountsLock guard;
 	if (book->counts == NULL) {
-		void *memory = aligned_malloc(sizeof (BookCounts), alignof(BookCounts));
-		if (memory == NULL) fatal_error("cannot allocate the table of counts\n");
-		book->counts = new (memory) BookCounts();
+		book->counts = BA_TEST_ALLOC_FAILS() ? NULL : (BookCounts*) calloc(1, sizeof (BookCounts));
+		if (book->counts == NULL) return false;
 	}
-	book->counts->map[BookCountsKey{board->player, board->opponent}] = {n[0], n[1], n[2], n[3]};
+	CountsTable *const t = &book->counts->table;
+	if (t->size) {
+		CountsEntry *const e = counts_find(t, board, code);
+		if (!counts_entry_is_free(e)) {
+			memcpy(e->count, n, sizeof e->count);
+			return true;
+		}
+	}
+	if ((unsigned long long) (t->n + 1) * 4 > (unsigned long long) t->size * 3) {
+		CountsTable larger;
+		larger.n = t->n;
+		larger.size = t->size ? 2 * t->size : 16;
+		if (larger.size == 0 || (size_t) larger.size > SIZE_MAX / sizeof *larger.entry) return false;
+		larger.entry = BA_TEST_ALLOC_FAILS() ? NULL : (CountsEntry*) calloc(larger.size, sizeof *larger.entry);
+		if (larger.entry == NULL) return false;
+		for (unsigned int i = 0; i < t->size; ++i) {
+			if (!counts_entry_is_free(t->entry + i)) {
+				*counts_find(&larger, &t->entry[i].board, board_get_hash_code(&t->entry[i].board)) = t->entry[i];
+			}
+		}
+		free(t->entry);
+		*t = larger;
+	}
+	CountsEntry *const e = counts_find(t, board, code);
+	if (counts_entry_is_free(e)) { e->board = *board; ++t->n; }
+	memcpy(e->count, n, sizeof e->count);
+	return true;
 }
 
 /**
@@ -240,12 +305,39 @@ static void book_counts_put(Book *book, const Board *board, const unsigned int n
  */
 static void book_counts_erase(Book *book, const Board *board)
 {
+	const unsigned long long code = board_get_hash_code(board);
 	BookCountsLock guard;
-	if (book->counts) book->counts->map.erase(BookCountsKey{board->player, board->opponent});
+	if (book->counts == NULL) return;
+	CountsTable *const t = &book->counts->table;
+	if (t->size) {
+		CountsEntry *const e = counts_find(t, board, code);
+		if (!counts_entry_is_free(e)) {
+			const unsigned int mask = t->size - 1;
+			unsigned int hole = (unsigned int) (e - t->entry), i = hole;
+			for (;;) {
+				i = (i + 1) & mask;
+				if (counts_entry_is_free(t->entry + i)) break;
+				const unsigned int place = counts_place(board_get_hash_code(&t->entry[i].board), t->size);
+				if (((i - place) & mask) >= ((i - hole) & mask)) { t->entry[hole] = t->entry[i]; hole = i; }
+			}
+			memset(t->entry + hole, 0, sizeof *t->entry);
+			--t->n;
+		}
+	}
+}
+
+/** @brief Release the counts of the positions of a book. */
+static void book_counts_free(Book *book)
+{
+	if (book->counts) {
+		free(book->counts->table.entry);
+		free(book->counts);
+	}
+	book->counts = NULL;
 }
 
 /**
- * @brief Memory of the table of counts of a book (slots and their metadata).
+ * @brief Memory of the table of counts of a book.
  * @param book Opening book.
  * @return size in bytes.
  */
@@ -253,7 +345,7 @@ static unsigned long long book_counts_memory(const Book *book)
 {
 	BookCountsLock guard;
 	if (book->counts == NULL) return 0;
-	return (unsigned long long) book->counts->map.bucket_count() * (sizeof (decltype(book->counts->map)::value_type) + 1);
+	return (unsigned long long) book->counts->table.size * sizeof (CountsEntry);
 }
 
 /**
@@ -265,11 +357,13 @@ static unsigned long long book_counts_memory(const Book *book)
 static void position_get_counts_n(const Position *position, const Book *book, unsigned int n[4])
 {
 	if (position_counts_in_table(position)) {
+		const unsigned long long code = board_get_hash_code(&position->board);
 		BookCountsLock guard;
 		if (book->counts == NULL) fatal_error("the game counts of a position are missing\n");
-		const auto i = book->counts->map.find(BookCountsKey{position->board.player, position->board.opponent});
-		if (i == book->counts->map.end()) fatal_error("the game counts of a position are missing\n");
-		for (int k = 0; k < 4; ++k) n[k] = i->second[k];
+		const CountsTable &t = book->counts->table;
+		const CountsEntry *const e = t.size ? counts_find(&t, &position->board, code) : NULL;
+		if (e == NULL || counts_entry_is_free(e)) fatal_error("the game counts of a position are missing\n");
+		memcpy(n, e->count, sizeof e->count);
 	} else {
 		for (int k = 0; k < 4; ++k) n[k] = position->count[k];
 	}
@@ -293,15 +387,18 @@ static void position_get_counts(const Position *position, const Book *book, Game
  * @param position Position of the book.
  * @param book Opening book.
  * @param n Counts (wins, draws, losses, lines).
+ * @return false if the counts did not fit in the position and the table of counts could not be allocated.
  */
-static void position_set_counts_n(Position *position, Book *book, const unsigned int n[4])
+static bool position_set_counts_n(Position *position, Book *book, const unsigned int n[4])
 {
 	if (n[0] < POSITION_COUNTS_IN_TABLE && n[1] < POSITION_COUNTS_IN_TABLE && n[2] < POSITION_COUNTS_IN_TABLE && n[3] < POSITION_COUNTS_IN_TABLE) {
 		if (position_counts_in_table(position)) book_counts_erase(book, &position->board);
-		for (int k = 0; k < 4; ++k) position->count[k] = (unsigned short) n[k];
+		position_put_counts(position, n[0], n[1], n[2], n[3]);
+		return true;
 	} else {
-		book_counts_put(book, &position->board, n);
-		for (int k = 0; k < 4; ++k) position->count[k] = POSITION_COUNTS_IN_TABLE;
+		if (!book_counts_put(book, &position->board, n)) return false;
+		position_put_counts(position, POSITION_COUNTS_IN_TABLE, POSITION_COUNTS_IN_TABLE, POSITION_COUNTS_IN_TABLE, POSITION_COUNTS_IN_TABLE);
+		return true;
 	}
 }
 
@@ -310,12 +407,13 @@ static void position_set_counts_n(Position *position, Book *book, const unsigned
  * @param position Position of the book.
  * @param book Opening book.
  * @param stat Counts.
+ * @return false if the table of counts could not be allocated.
  */
-static void position_set_counts(Position *position, Book *book, const GameStats *stat)
+static bool position_set_counts(Position *position, Book *book, const GameStats *stat)
 {
 	const unsigned int n[4] = {(unsigned int) MIN(UINT_MAX, stat->n_wins), (unsigned int) MIN(UINT_MAX, stat->n_draws),
 		(unsigned int) MIN(UINT_MAX, stat->n_losses), (unsigned int) MIN(UINT_MAX, stat->n_lines)};
-	position_set_counts_n(position, book, n);
+	return position_set_counts_n(position, book, n);
 }
 
 /*
@@ -687,14 +785,17 @@ typedef struct BookStream {
 static bool book_stream_open(BookStream *s, FILE *f)
 {
 	s->f = f;
-	s->size = BOOK_STREAM_SIZE;
 	s->n = s->pos = 0;
 	s->crc_from = 0;
 	s->crc_bytes = 0;
 	s->crc = 0;
 	s->crc_on = false;
-	s->buffer = (unsigned char*) malloc(s->size);
-	return s->buffer != NULL;
+	s->buffer = NULL;
+	for (s->size = BOOK_STREAM_SIZE; s->size >= 4096; s->size >>= 1) {
+		s->buffer = (unsigned char*) malloc(s->size);
+		if (s->buffer != NULL) return true;
+	}
+	return false;
 }
 
 static void book_stream_close(BookStream *s)
@@ -855,11 +956,6 @@ static bool position_read(Position *position, BookStream *s, Book *book)
 	memcpy(&position->board.player, h, 8);
 	memcpy(&position->board.opponent, h + 8, 8);
 	position->count[0] = position->count[1] = position->count[2] = position->count[3] = 0;
-	if (book) {
-		unsigned int n[4];
-		memcpy(n, h + 16, 16);
-		position_set_counts_n(position, book, n);
-	}
 	{
 		short value, lower, upper;
 		memcpy(&value, h + 32, 2);
@@ -880,8 +976,18 @@ static bool position_read(Position *position, BookStream *s, Book *book)
 	// read or written out of bounds)
 	if (!position_board_is_sound(&position->board) || !position_read_is_sound(n_link, h + POSITION_FIXED_SIZE, position->leaf.move, position->level)) return false;
 
+	if (book) {
+		unsigned int n[4];
+		memcpy(n, h + 16, 16);
+		if (!position_set_counts_n(position, book, n)) {
+			error("cannot allocate the table of counts\n");
+			return false;
+		}
+	}
+
 	position->n_link = 0;
 	if (!position_set_links(position, (const Link*) (h + POSITION_FIXED_SIZE), n_link)) {
+		if (book && position_counts_in_table(position)) book_counts_erase(book, &position->board);
 		error("cannot allocate opening book position's moves\n");
 		return false;
 	}
@@ -1075,10 +1181,14 @@ static bool position_read_2(Position *position, BookStream *s, Book *book)
 		for (i = 0; i < 4; ++i) if (!count_decode(&c, n + i)) return false;
 		s->pos = (size_t) (c - s->buffer) + sizeof (Link) * n_link;
 		position->count[0] = position->count[1] = position->count[2] = position->count[3] = 0;
-		if (book) position_set_counts_n(position, book, n);
 		if (!position_board_is_sound(&position->board) || !position_read_is_sound(n_link, c, position->leaf.move, position->level)) return false;
+		if (book && !position_set_counts_n(position, book, n)) {
+			error("cannot allocate the table of counts\n");
+			return false;
+		}
 		position->n_link = 0;
 		if (!position_set_links(position, (const Link*) c, n_link)) {
+			if (book && position_counts_in_table(position)) book_counts_erase(book, &position->board);
 			error("cannot allocate opening book position's moves\n");
 			return false;
 		}
@@ -1098,13 +1208,17 @@ static bool position_read_2(Position *position, BookStream *s, Book *book)
 	position->state = 0;
 	for (i = 0; i < 4; ++i) if (!book_stream_count(s, n + i)) return false;
 	position->count[0] = position->count[1] = position->count[2] = position->count[3] = 0;
-	if (book) position_set_counts_n(position, book, n);
 
 	if (!book_stream_read(s, links, sizeof (Link) * h[16])) return false;
 	if (!position_board_is_sound(&position->board) || !position_read_is_sound(h[16], (const unsigned char*) links, position->leaf.move, position->level)) return false;
+	if (book && !position_set_counts_n(position, book, n)) {
+		error("cannot allocate the table of counts\n");
+		return false;
+	}
 
 	position->n_link = 0;
 	if (!position_set_links(position, links, h[16])) {
+		if (book && position_counts_in_table(position)) book_counts_erase(book, &position->board);
 		error("cannot allocate opening book position's moves\n");
 		return false;
 	}
@@ -1924,10 +2038,14 @@ static int position_negamax(Position *position, Book *book)
 			}
 		}
 
-		position_set_counts(position, book, &stat);
-		if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper
-			|| old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
+		if (!position_set_counts(position, book, &stat)) {
+			const unsigned int cap = POSITION_COUNTS_IN_TABLE - 1;
+			if (!position_counts_in_table(position)) position_put_counts(position, (unsigned int) MIN(cap, stat.n_wins), (unsigned int) MIN(cap, stat.n_draws), (unsigned int) MIN(cap, stat.n_losses), (unsigned int) MIN(cap, stat.n_lines));
+			if (!book->failed) error("cannot allocate the table of counts\n");
+			book->failed = true;
+		} else if (old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
 			|| old_counts[2] != MIN(UINT_MAX, stat.n_losses) || old_counts[3] != MIN(UINT_MAX, stat.n_lines)) book->need_saving = true;
+		if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper) book->need_saving = true;
 	}
 
 	return position->score.value;
@@ -2016,7 +2134,7 @@ static inline void book_spin_wait(int *spin)
  * @return true if a saved score or count changed (the book needs saving: the caller tells it, as the threads
  * do not write book->need_saving at the same time).
  */
-static bool position_negamax_compute(Position *position, Book *book, Position **children)
+static bool position_negamax_compute(Position *position, Book *book, Position **children, bool *failed)
 {
 	bool changed = false;
 	GameStats stat = {0,0,0,0};
@@ -2069,10 +2187,13 @@ static bool position_negamax_compute(Position *position, Book *book, Position **
 		}
 	}
 
-	position_set_counts(position, book, &stat);
-	if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper
-		|| old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
+	if (!position_set_counts(position, book, &stat)) {
+		const unsigned int cap = POSITION_COUNTS_IN_TABLE - 1;
+		if (!position_counts_in_table(position)) position_put_counts(position, (unsigned int) MIN(cap, stat.n_wins), (unsigned int) MIN(cap, stat.n_draws), (unsigned int) MIN(cap, stat.n_losses), (unsigned int) MIN(cap, stat.n_lines));
+		*failed = true;
+	} else if (old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
 		|| old_counts[2] != MIN(UINT_MAX, stat.n_losses) || old_counts[3] != MIN(UINT_MAX, stat.n_lines)) changed = true;
+	if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper) changed = true;
 	return changed;
 }
 
@@ -2151,7 +2272,7 @@ static struct PositionArray* negamax_link_array(const Position *position, const 
 }
 #endif
 
-static void position_negamax_parallel(Position *position, Book *book, const int id, bool *changed)
+static void position_negamax_parallel(Position *position, Book *book, const int id, bool *changed, bool *failed)
 {
 	const unsigned char done = book->epoch | POSITION_DONE, busy = book->epoch | POSITION_BUSY;
 	const unsigned char d = atomic_load_uchar(&position->state);
@@ -2187,11 +2308,11 @@ static void position_negamax_parallel(Position *position, Book *book, const int 
 	first = n ? (id * 7 + board_count_empties(&position->board)) % n : 0;
 	for (i = 0; i < n; ++i) {
 		Position *child = children[(first + i) % n];
-		if (child && atomic_load_uchar(&child->state) != done) position_negamax_parallel(child, book, id, changed);
+		if (child && atomic_load_uchar(&child->state) != done) position_negamax_parallel(child, book, id, changed, failed);
 	}
 
 	if (own) {
-		if (position_negamax_compute(position, book, children)) *changed = true;
+		if (position_negamax_compute(position, book, children, failed)) *changed = true;
 		atomic_store_uchar(&position->state, done);
 	} else {
 		int spin = 0;
@@ -2204,12 +2325,13 @@ typedef struct NegamaxWorker {
 	Position *root;
 	int id;
 	bool changed;   /**< a score of a link changed (book->need_saving is set after the threads end) */
+	bool failed;    /**< the table of counts could not be allocated (book->failed is set after the threads end) */
 } NegamaxWorker;
 
 static void* negamax_worker(void *v)
 {
 	NegamaxWorker *w = (NegamaxWorker*) v;
-	position_negamax_parallel(w->root, w->book, w->id, &w->changed);
+	position_negamax_parallel(w->root, w->book, w->id, &w->changed, &w->failed);
 	return NULL;
 }
 
@@ -2224,6 +2346,7 @@ static void book_negamax_position(Position *root, Book *book)
 	book_test_add(book_test_negamaxes);
 	NegamaxWorker w[MAX_THREADS];
 	const int n = book_walk_threads();
+	bool failed = false;
 	int i;
 
 	if (n <= 1) {
@@ -2231,10 +2354,17 @@ static void book_negamax_position(Position *root, Book *book)
 		return;
 	}
 	for (i = 0; i < n; ++i) {
-		w[i].book = book; w[i].root = root; w[i].id = i; w[i].changed = false;
+		w[i].book = book; w[i].root = root; w[i].id = i; w[i].changed = false; w[i].failed = false;
 	}
 	book_run_workers(negamax_worker, w, sizeof *w, n);
-	for (i = 0; i < n; ++i) if (w[i].changed) book->need_saving = true;
+	for (i = 0; i < n; ++i) {
+		if (w[i].changed) book->need_saving = true;
+		if (w[i].failed) failed = true;
+	}
+	if (failed) {
+		if (!book->failed) error("cannot allocate the table of counts\n");
+		book->failed = true;
+	}
 }
 
 #ifdef BOOK_TEST_SUBTREE_STAT
@@ -3561,13 +3691,12 @@ static unsigned long long book_random_seed(void)
 }
 
 /**
- * @brief Initialize the opening book.
- *
- * Create an empty opening book.
+ * @brief Initialize an empty opening book, returning false if its buckets cannot be allocated.
  *
  * @param book Opening book.
+ * @return true on success, false if memory is exhausted.
  */
-void book_init(Book *book)
+static bool book_try_init(Book *book)
 {
 	int i;
 
@@ -3583,8 +3712,11 @@ void book_init(Book *book)
 	book->stack = NULL;
 
 	book->n = 65536;
-	book->array = (PositionArray*) malloc(book->n * sizeof *book->array);
-	if (book->array == NULL) fatal_error("cannot allocate space to store the positions");
+	book->array = BA_TEST_ALLOC_FAILS() ? NULL : (PositionArray*) malloc(book->n * sizeof *book->array);
+	if (book->array == NULL) {
+		book->n = 0;
+		return false;
+	}
 	for (i = 0; i < book->n; ++i) position_array_init(book->array + i);
 
 	book->n_nodes = 0;
@@ -3602,6 +3734,19 @@ void book_init(Book *book)
 	book->counts = NULL;
 	random_seed(&book->random, book_random_seed());
 	book->need_saving = false;
+	return true;
+}
+
+/**
+ * @brief Initialize the opening book.
+ *
+ * Create an empty opening book.
+ *
+ * @param book Opening book.
+ */
+void book_init(Book *book)
+{
+	if (!book_try_init(book)) fatal_error("cannot allocate space to store the positions");
 }
 
 #ifndef BOOK_BUCKETS_MIN
@@ -3753,11 +3898,7 @@ void book_free(Book *book)
 	book->todo_list.item = NULL;
 	book->todo_list.n = book->todo_list.size = 0;
 	book->todo_list.valid = false;
-	if (book->counts) {
-		book->counts->~BookCounts();
-		aligned_free(book->counts);
-	}
-	book->counts = NULL;
+	book_counts_free(book);
 	book_store_release();
 }
 
@@ -4146,11 +4287,7 @@ static bool book_load_by_bucket(Book *loaded, BookStream *s, const BookFileHeade
 		position_array_free(a);
 		position_array_init(a);
 	}
-	if (loaded->counts) {
-		loaded->counts->~BookCounts();
-		aligned_free(loaded->counts);
-		loaded->counts = NULL;
-	}
+	book_counts_free(loaded);
 	loaded->n_nodes = 0;
 	loaded->stats.n_nodes = 0;
 
@@ -4439,7 +4576,13 @@ bool book_import(Book *book, const char *file)
 		long long n_wrong = 0;
 		Search *const search = book->search;
 
-		book_init(book);
+		if (!book_try_init(book)) {
+			error("cannot allocate space to store the positions\n");
+			fclose(f);
+			memset(book, 0, sizeof *book);
+			book->search = search;
+			return false;
+		}
 		// a line that holds no position is skipped (the first ones are explained), not the rest of the file
 		while ((r = position_import(&position, f, n_wrong < 10, &depth)) >= 0) {
 			if (r == 0) { ++n_wrong; continue; }
@@ -5867,7 +6010,12 @@ static bool book_fix_unique_boards(Book *book, int *n_fix)
 			}
 			position_unique(moved + j);
 			if (book_probe(book, &moved[j].board) != NULL || book_add(book, moved + j) <= 0) position_free(moved + j);
-			else if (in_table) book_counts_put(book, &moved[j].board, counts);
+			else if (in_table && !book_counts_put(book, &moved[j].board, counts)) {
+				PositionArray *const dest = book_array(book, &moved[j].board);
+				const unsigned int cap = POSITION_COUNTS_IN_TABLE - 1;
+				position_put_counts(dest->positions + dest->n - 1, MIN(cap, counts[0]), MIN(cap, counts[1]), MIN(cap, counts[2]), MIN(cap, counts[3]));
+				oom = true;
+			}
 			++*n_fix;
 		}
 	}
@@ -5906,10 +6054,8 @@ bool book_fix(Book *book)
 		foreach_position(p, a, book) {
 			if (board_is_usable(&p->board) && position_remove_missing_links(p, book, true)) ++cleaned;
 		}
-		if (cleaned) {
-			book->need_saving = true;
-			warn("links to missing positions removed from %u positions\n", cleaned);
-		}
+		if (cleaned || n_fix) book->need_saving = true;
+		if (cleaned) warn("links to missing positions removed from %u positions\n", cleaned);
 		return false;
 	}
 	if (book_n_task() > 1) {
@@ -7441,7 +7587,7 @@ void book_deviate(Book *book, Board *board, const int relative_error, const int 
 		book_clean(book);
 		book_negamax_position(root, book);
 
-		do {
+		if (!book->failed) do {
 			score = root->score.value;
 
 			bprint("Book deviate %d %d:\n", relative_error, absolute_error);
@@ -7495,7 +7641,7 @@ static void book_deviate_total(Book *book, Board *board, const int move_loss, co
 		book_clean(book);
 		book_negamax_position(root, book);
 
-		do {
+		if (!book->failed) do {
 			bprint("%s %d %d:\n", name, move_loss, total_loss);
 			book_clean(book);
 			book_select_deviate_total(book, root, move_loss, total_loss, skip_solved);
@@ -7712,7 +7858,7 @@ void book_leaf_recalculate(Book *book, Board *board, const int kind, const int x
 	LeafRecalcStats stats = {0, 0, 0, 0, 0, 0, 0};
 	char file[FILENAME_MAX + 1];
 	const int n_rounds = MAX(1, options.book_leaf_recalculate_rounds);
-	int i_round;
+	int i_round = 0;
 	bool complete = true; // every walk got its list of leaves (else the marks are kept, for a new run)
 	long long n_marked = 0;
 	PositionArray *a;
@@ -7726,7 +7872,7 @@ void book_leaf_recalculate(Book *book, Board *board, const int kind, const int x
 	book_clean(book);
 	book_negamax_position(root, book);
 
-	for (i_round = 1; ; ++i_round) {
+	if (!book->failed) for (i_round = 1; ; ++i_round) {
 		const long long n_changed = stats.n_score + stats.n_move;
 		bool listed = true; // every walk of the round got its list of leaves
 
@@ -7783,7 +7929,7 @@ void book_leaf_recalculate(Book *book, Board *board, const int kind, const int x
 		book_clean(book);
 		book_negamax_position(root, book);
 		// another round only if this one changed a leaf (else the walks would be the same), and got its lists
-		if (i_round >= n_rounds || !listed || stats.n_score + stats.n_move == n_changed) break;
+		if (i_round >= n_rounds || !listed || book->failed || stats.n_score + stats.n_move == n_changed) break;
 	}
 	if (complete && !book->failed) n_marked = book_unmark(book, POSITION_MARK_RECALCULATED); // (the command ended)
 	else n_marked = 0;
@@ -8061,7 +8207,7 @@ void book_enhance(Book *book, Board *board, const int midgame_error, const int e
 		book_negamax_position(root, book); // with n-tasks threads (the same values), as book deviate
 #endif
 
-		do {
+		if (!book->failed) do {
 			bprint("Book enhance %d %d...%lld %lld:\n", midgame_error, endcut_error, book->stats.n_nodes, book->stats.n_links);
 			book_clean(book);
 			if (!book_enhance_mark(book, root)) position_enhance(root, book); // (with n-tasks threads: the same marks)
@@ -10734,7 +10880,7 @@ void book_extend(Book *book, const Board *board)
 	file_add_ext(options.book_file, ".ext", file);
 	learn_begin(&run, book, "Book extend", file);
 	book_negamax_from(book, &start);
-	for (;;) {
+	while (!book->failed) {
 		keys = learn_walk(book, &start, LEARN_EXTEND, book->options.n_empties, &n);
 		if (keys == NULL) {
 			learn_no_memory(book);
@@ -10839,6 +10985,7 @@ void book_play_to(Book *book, const Board *board, const int n_empties)
 		if (book_save_interval_elapsed((long long) run.t)) {
 			book_negamax_from(book, &start);
 			learn_save_timed(&run);
+			if (book->failed) break;
 		}
 		keys = learn_next(&run, n_empties, &n);
 	}
@@ -11270,6 +11417,7 @@ void book_play(Book *book)
 		if (book_save_interval_elapsed((long long) run.t)) {
 			book_negamax(book);
 			learn_save_timed(&run);
+			if (book->failed) break;
 		}
 	}
 	free(keys);
@@ -11377,10 +11525,11 @@ void book_fill_walk(Book *book, Board *board, const int depth, const bool leaf_o
 	book_clean(book);
 	book_negamax_position(root, book);
 
-	do {
+	if (!book->failed) do {
 		bprint("%s %d %d %d:\n", name, depth, move_loss, total_loss);
 		n_linked = book_link_moves(book, name, file, root, true, move_loss, total_loss, true); // (the moves that lead to a position of the book)
 		if (n_linked) root = book_negamax_from(book, board); // (the scores that the walk follows)
+		if (book->failed) break;
 		book_clean(book);
 		deviate_walk_all = !leaf_only;
 		book_select_deviate_total(book, root, move_loss, total_loss, false);
@@ -11434,13 +11583,14 @@ void book_leaf_expand(Book *book, Board *board, const bool limited, const int mo
 		book_negamax_position(root, book);
 	}
 
-	do {
+	if (!book->failed) do {
 		if (limited) bprint("%s %d %d:\n", name, move_loss, total_loss);
 		else bprint("%s:\n", name);
 		// the leaves that lead to a position of the book are linked first: their positions are searched again,
 		// and a new leaf better than every link is expanded below
 		n_linked = book_link_moves(book, name, file, root, limited, move_loss, total_loss, false);
 		if (n_linked && limited) root = book_negamax_from(book, board); // (the scores that the walk follows)
+		if (book->failed) break;
 		book_clean(book);
 		if (limited) { // the walk marks every position with such a leaf (the loss of the leaf is 0): keep these marks only
 			book_select_deviate_total(book, root, move_loss, total_loss, false);

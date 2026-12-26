@@ -1,3 +1,4 @@
+#define BOOK_ANALYZE_TEST
 #define main edax_original_main
 #define BOOK_FEED_HASH_MOST 100000 /* (book feed-hash follows every line up to this number: a small book is large here) */
 #include "../src/all.cpp"
@@ -905,6 +906,234 @@ base_free(&b);remove(name[k]);}
   printf("TIMEEXTLOCK raced_under_lock=%d (0 expected), clean_after_reset=%d (1 expected), extended_when_due=%d (1 expected)\n",
    raced,clean,extended);
   search_free(&s);if(!clean||!extended)return 2;}
+ /* counts table out-of-memory: book_counts_put / position_set_counts_n / position_set_counts / book_import return error without terminating */
+ else if(!strcmp(t,"countsoom")){
+  int ok=1;
+  auto check_invariants=[](Book *bp)->int{
+   int bad=0;Position *p;PositionArray *a;size_t in=0;
+   foreach_position(p,a,bp){
+    unsigned int c[4];position_get_counts_n(p,bp,c);
+    if(position_counts_in_table(p)){++in;if(!bp->counts||!bp->counts->has(&p->board))++bad;}
+   }
+   if(in!=(bp->counts?bp->counts->size():0))++bad;
+   return bad;
+  };
+  /* 0. the boards are spread over the whole of a large table (not only its first 2^25 places) */
+  for(const unsigned int size:{1u<<4,1u<<16,1u<<26,1u<<31}){
+   int quarter[4]={0,0,0,0};
+   for(int j=0;j<4096;++j){const Board x=late_board(20+j%40);const Board y={x.player^(unsigned long long)j<<26,x.opponent};
+    const unsigned int i=counts_place(board_get_hash_code(&y),size);if(i>=size)ok=0;else ++quarter[i/(size/4)];}
+   for(const int q:quarter)if(q<800||q>1250){ok=0;printf("COUNTSOOM places size=%u quarter=%d (about 1024 expected)\n",size,q);}
+  }
+  /* 1. book_counts_put: in-place update succeeds under OOM, table growth failure keeps existing entries intact */
+  {Book b={};book_init(&b);
+   Board boards[14];board_init(&boards[0]);
+   unsigned long long m=board_get_moves(&boards[0]);int nb=1;
+   while(nb<14){Board x=late_board(30+nb);Board u;board_unique(&x,&u);bool dup=false;for(int j=0;j<nb;++j)if(board_equal(&boards[j],&u))dup=true;if(!dup)boards[nb++]=u;}
+   (void)m;
+   unsigned int hi[4]={70000,1,2,70003};
+   for(int i=0;i<12;++i)if(!book_counts_put(&b,&boards[i],hi))ok=0; /* 12 entries fill initial 16-slot table to 3/4 */
+   unsigned int upd[4]={80000,3,4,80007};
+   ba_test_alloc_fail=0;
+   const bool upd_ok=book_counts_put(&b,&boards[0],upd);
+   const bool upd_no_alloc=(ba_test_alloc_fail==0);
+   ba_test_alloc_fail=-1;
+   ba_test_alloc_fail=0;
+   const bool grow_ok=book_counts_put(&b,&boards[12],hi); /* 13th triggers rehash 16->32 */
+   const bool grow_hit=(ba_test_alloc_fail<0);
+   ba_test_alloc_fail=-1;
+   int intact=(b.counts&&b.counts->size()==12&&!b.counts->has(&boards[12]))?1:0;
+   for(int i=0;i<12;++i){
+    Position p;position_init(&p);p.board=boards[i];position_put_counts(&p,POSITION_COUNTS_IN_TABLE,POSITION_COUNTS_IN_TABLE,POSITION_COUNTS_IN_TABLE,POSITION_COUNTS_IN_TABLE);
+    unsigned int got[4];position_get_counts_n(&p,&b,got);
+    if(memcmp(got,i==0?upd:hi,16)!=0)intact=0;
+   }
+   printf("COUNTSOOM put: upd_ok=%d no_alloc=%d grow_ok=%d grow_hit=%d intact=%d\n",upd_ok,upd_no_alloc,grow_ok,grow_hit,intact);
+   if(!upd_ok||!upd_no_alloc||grow_ok||!grow_hit||!intact)ok=0;
+   book_free(&b);}
+  /* 2. book_load (forms 1 and 2, normal and book_load_by_bucket): OOM on BookCounts, initial entry array, and growth */
+  {Book src={};book_init(&src);
+   int added=0;
+   for(int k=0;added<13;++k){
+    Board x=late_board(25+(k%25)),u;board_unique(&x,&u);
+    if(book_probe(&src,&u))continue;
+    Position p;position_init(&p);p.board=u;p.level=10;
+    unsigned long long m=board_get_moves(&u);if(m){p.leaf.move=(unsigned char)first_bit(m);p.leaf.score=0;}
+    unsigned int hi[4]={70000+(unsigned int)added,0,0,70000+(unsigned int)added};
+    if(!position_set_counts_n(&p,&src,hi)||book_add(&src,&p)<=0){book_free(&src);return 2;}
+    ++added;
+   }
+   for(int by_bucket=0;by_bucket<2;++by_bucket){
+    if(by_bucket)book_grow_buckets(&src,(long long)src.n*64); /* saved with more buckets than load creates -> book_load_by_bucket */
+    for(int form=1;form<=2;++form){
+     options.book_format=form;
+     if(!book_save(&src,"audit-countsoom.dat")){book_free(&src);return 2;}
+     for(int fail=0;fail<3;++fail){
+      Book b={};options.n_task=1;
+      if(!capture_begin(2)){book_free(&src);return 2;}
+      ba_test_alloc_fail=fail;
+      const bool loaded=book_load(&b,"audit-countsoom.dat");
+      const bool hit=(ba_test_alloc_fail<0);
+      ba_test_alloc_fail=-1;
+      free(capture_end());
+      book_free(&b);
+      printf("COUNTSOOM load by_bucket=%d form=%d fail=%d: hit=%d loaded=%d (0 expected)\n",by_bucket,form,fail,hit,loaded);
+      if(!hit||loaded)ok=0;
+     }
+     {Book c={};if(!book_load(&c,"audit-countsoom.dat")||c.n_nodes!=13||check_invariants(&c))ok=0;book_free(&c);}
+     if(!by_bucket&&form==1){ /* play_book_load keeps existing unsaved book intact when counts OOM happens */
+      UI *ui=ui_new();Play *play=ui->play;play_init(play,&ui->book);
+      book_init(&ui->book);Position keepp;position_init(&keepp);board_init(&keepp.board);keepp.level=5;
+      if(book_add(&ui->book,&keepp)<=0){book_free(&ui->book);play_free(play);ui_delete(ui);book_free(&src);return 2;}
+      ui->book.need_saving=true;
+      if(!capture_begin(2)){book_free(&ui->book);play_free(play);ui_delete(ui);book_free(&src);return 2;}
+      ba_test_alloc_fail=0;
+      const bool pl=play_book_load(play,"audit-countsoom.dat");
+      const bool hit=(ba_test_alloc_fail<0);
+      ba_test_alloc_fail=-1;
+      free(capture_end());
+      const bool saved=book_save(&ui->book,"audit-countsoom-plkeep.dat");
+      printf("COUNTSOOM play_book_load: hit=%d loaded=%d (0 expected) keep_nodes=%u saved=%d\n",hit,pl,ui->book.n_nodes,saved);
+      if(!hit||pl||ui->book.n_nodes!=1||!saved)ok=0;
+      remove("audit-countsoom-plkeep.dat");book_free(&ui->book);play_free(play);ui_delete(ui);
+     }
+     remove("audit-countsoom.dat");
+    }
+   }
+   options.book_format=0;book_free(&src);}
+  /* 3. book_negamax (1 and 4 threads): OOM on BookCounts, initial entry array, and table growth; book stays valid and saveable */
+  {Book k={};book_init(&k);k.options.level=1;k.options.n_empties=50;
+   Board root_b;board_init(&root_b);
+   {Position q;position_init(&q);board_unique(&root_b,&q.board);q.level=1;if(book_add(&k,&q)<=0){book_free(&k);return 2;}}
+   int n_cur=1;Board *cur=(Board*)malloc(sizeof(Board));cur[0]=root_b;
+   for(int ply=1;ply<=8;++ply){
+    Board *next=(Board*)malloc((size_t)n_cur*MAX_MOVE*sizeof(Board));int n_next=0;
+    for(int i=0;i<n_cur;++i){
+     unsigned long long mm=board_get_moves(cur+i);int x;
+     foreach_bit(x,mm){
+      Board nb,u;board_next(cur+i,x,&nb);board_unique(&nb,&u);
+      if(book_probe(&k,&u))continue;
+      Position q;position_init(&q);q.board=u;q.level=1;
+      if(ply==8){unsigned long long lm=board_get_moves(&u);if(lm){q.leaf.move=(unsigned char)first_bit(lm);q.leaf.score=0;}}
+      if(book_add(&k,&q)<=0){free(next);free(cur);book_free(&k);return 2;}
+      next[n_next++]=u;
+     }
+    }
+    free(cur);cur=next;n_cur=n_next;
+   }
+   free(cur);
+   Position *p;PositionArray *a;Book *bp=&k;
+   foreach_position(p,a,bp)position_link(p,&k);
+   book_negamax(&k);
+   unsigned int rc[4];position_get_counts_n(book_root(&k),&k,rc);
+   if(rc[3]<65535||!k.counts||k.counts->size()<1){printf("COUNTSOOM setup root_lines=%u\n",rc[3]);book_free(&k);return 2;}
+   for(int mode=0;mode<5;++mode){
+    book_counts_free(&k);foreach_position(p,a,bp)position_put_counts(p,0,0,0,0);
+    if(mode==4){ /* pre-fill 12 dummy entries so the first negamax overflow triggers table growth (16->32) */
+     unsigned int dummy[4]={70000,0,0,70000};
+     for(int di=0;di<12;++di){Board db={(unsigned long long)(di+1),0};if(!book_counts_put(&k,&db,dummy)){book_free(&k);return 2;}}
+    }
+    k.failed=false;options.n_task=(mode==1||mode==3)?4:1;
+    const long long fail_at=(mode==2||mode==3)?1:0;
+    if(!capture_begin(2)){book_free(&k);return 2;}
+    ba_test_alloc_fail=fail_at;
+    book_negamax(&k);
+    const bool hit=(ba_test_alloc_fail<0);
+    ba_test_alloc_fail=-1;
+    free(capture_end());
+    if(mode==4){for(int di=0;di<12;++di){Board db={(unsigned long long)(di+1),0};book_counts_erase(&k,&db);}}
+    const int bad_inv=check_invariants(&k);
+    const bool saved=book_save(&k,"audit-countsoom-save.dat");
+    Book check={};const bool reloaded=saved&&book_load(&check,"audit-countsoom-save.dat")&&check.n_nodes==k.n_nodes&&!check_invariants(&check);
+    book_free(&check);remove("audit-countsoom-save.dat");
+    printf("COUNTSOOM negamax mode=%d n_task=%d fail=%lld: hit=%d failed=%d bad_inv=%d saved=%d reloaded=%d\n",
+     mode,options.n_task,fail_at,hit,k.failed,bad_inv,saved,reloaded);
+    if(!hit||!k.failed||bad_inv||!saved||!reloaded)ok=0;
+   }
+   /* book_deviate stops immediately when initial book_negamax_position fails on counts OOM, without modifying or corrupting the book */
+   {Search s;init_search(&s,1);k.search=&s;options.book_file=(char*)"audit-countsoom-dev.dat";
+    const unsigned int before_nodes=k.n_nodes;
+    book_counts_free(&k);foreach_position(p,a,bp)position_put_counts(p,0,0,0,0);
+    k.failed=false;options.n_task=1;
+    if(!capture_begin(2)){search_free(&s);book_free(&k);return 2;}
+    ba_test_alloc_fail=0;
+    book_deviate(&k,&root_b,2,4);
+    const bool hit=(ba_test_alloc_fail<0);
+    ba_test_alloc_fail=-1;
+    free(capture_end());
+    const int bad_inv=check_invariants(&k);
+    const bool saved=book_save(&k,"audit-countsoom-devsave.dat");
+    remove("audit-countsoom-devsave.dat");remove("audit-countsoom-dev.dat.dev");
+    printf("COUNTSOOM deviate: hit=%d failed=%d nodes=%u/%u bad_inv=%d saved=%d\n",hit,k.failed,k.n_nodes,before_nodes,bad_inv,saved);
+    if(!hit||!k.failed||k.n_nodes!=before_nodes||bad_inv||!saved)ok=0;
+    search_free(&s);k.search=NULL;}
+   options.n_task=1;book_free(&k);}
+  /* 4. book_fix_unique_boards: moving a non-unique position with counts in table preserves counts without allocating */
+  {Book k={};book_init(&k);
+   Board b0,x,u;board_init(&b0);int m_non=NOMOVE;
+   const int first[4]={F5,D3,C4,E6};
+   for(int i=0;i<4&&m_non==NOMOVE;++i){board_next(&b0,first[i],&x);board_unique(&x,&u);if(!board_equal(&x,&u))m_non=first[i];}
+   if(m_non==NOMOVE){book_free(&k);return 2;}
+   unsigned int hi[4]={70000,0,0,70000};
+   int added=0;
+   for(int i=0;added<11;++i){
+    Board lb=late_board(30+(i%20)),lu;board_unique(&lb,&lu);
+    if(board_equal(&lu,&u)||book_probe(&k,&lu))continue;
+    Position q;position_init(&q);q.board=lu;q.level=1;
+    unsigned long long lm=board_get_moves(&lu);if(lm){q.leaf.move=(unsigned char)first_bit(lm);q.leaf.score=0;}
+    if(!position_set_counts_n(&q,&k,hi)||book_add(&k,&q)<=0){book_free(&k);return 2;}
+    ++added;
+   }
+   Position badp;position_init(&badp);badp.board=x;badp.level=1;
+   unsigned long long xm=board_get_moves(&x);if(xm){badp.leaf.move=(unsigned char)first_bit(xm);badp.leaf.score=0;}
+   if(!position_set_counts_n(&badp,&k,hi)||book_add(&k,&badp)<=0){book_free(&k);return 2;}
+   ba_test_alloc_fail=0; /* 12 entries in 16-slot table: erase then re-put needs no allocation */
+   const bool fixed=book_fix(&k);
+   const bool no_alloc=(ba_test_alloc_fail==0);
+   ba_test_alloc_fail=-1;
+   const int bad_inv=check_invariants(&k);
+   const bool saved=book_save(&k,"audit-countsoom-fix.dat");
+   remove("audit-countsoom-fix.dat");
+   printf("COUNTSOOM fix unique: fixed=%d no_alloc=%d bad_inv=%d saved=%d\n",fixed,no_alloc,bad_inv,saved);
+   if(!fixed||!no_alloc||bad_inv||!saved)ok=0;
+   book_free(&k);}
+  /* 5. book_import OOM in book_try_init does not terminate and leaves existing book intact */
+  {Book keep={};book_init(&keep);
+   Position p;position_init(&p);board_init(&p.board);p.level=1;
+   if(book_add(&keep,&p)<=0){book_free(&keep);return 2;}
+   FILE *f;OPEN(f,"audit-countsoom-imp.txt","w");
+   char bs[80];fprintf(f,"%s,10,f5,0\n",board_to_string(&p.board,BLACK,bs));fclose(f);
+   Book next={};
+   if(!capture_begin(2)){book_free(&keep);remove("audit-countsoom-imp.txt");return 2;}
+   ba_test_alloc_fail=0;
+   const bool imp_ok=book_import(&next,"audit-countsoom-imp.txt");
+   const bool hit=(ba_test_alloc_fail<0);
+   ba_test_alloc_fail=-1;
+   free(capture_end());
+   const bool saved=book_save(&keep,"audit-countsoom-keep.dat");
+   printf("COUNTSOOM import OOM: hit=%d imp_ok=%d (0 expected) keep_nodes=%u saved=%d\n",hit,imp_ok,keep.n_nodes,saved);
+   if(!hit||imp_ok||keep.n_nodes!=1||!saved)ok=0;
+   book_free(&keep);remove("audit-countsoom-imp.txt");remove("audit-countsoom-keep.dat");}
+  /* 6. book_save succeeds under low memory (book_stream_open fallback from 16 MiB) */
+  {Book k={};book_init(&k);
+   Position p;position_init(&p);board_init(&p.board);p.level=1;
+   unsigned int hi[4]={70000,10,20,70030};
+   if(!position_set_counts_n(&p,&k,hi)||book_add(&k,&p)<=0){book_free(&k);return 2;}
+   for(int form=1;form<=2;++form){
+    options.book_format=form;
+    if(memory_left(512<<10)){
+     const bool saved=book_save(&k,"audit-countsoom-lowmem.dat");
+     memory_left(-1);
+     Book c={};const bool reloaded=saved&&book_load(&c,"audit-countsoom-lowmem.dat")&&c.n_nodes==1&&!check_invariants(&c);
+     unsigned int got[4]={0};if(reloaded)position_get_counts_n(book_root(&c),&c,got);
+     const bool eq=reloaded&&memcmp(got,hi,16)==0;
+     printf("COUNTSOOM lowmem save form=%d: saved=%d eq=%d\n",form,saved,eq);
+     if(!saved||!eq)ok=0;
+     book_free(&c);remove("audit-countsoom-lowmem.dat");
+    }
+   }
+   options.book_format=0;book_free(&k);}
+  if(!ok)return 2;}
  else return 1;
  return 0;
 }
@@ -1240,15 +1469,17 @@ Board pb=b;if(e.n_empties&1){pb.player=b.opponent;pb.opponent=b.player;}for(int 
   foreach_position(p,a,bp){p->level=(unsigned char)(rr()%61);p->score.value=(signed char)(rr()%129-64);p->score.lower=(signed char)(p->score.value-rr()%3);p->score.upper=(signed char)(p->score.value+rr()%3);
    unsigned long long m=board_get_moves(&p->board);if(m&&rr()%2){p->leaf.move=(unsigned char)first_bit(m);p->leaf.score=(signed char)(rr()%129-64);}unsigned int c[4]={rnd_count(),rnd_count(),rnd_count(),rnd_count()};position_set_counts_n(p,&b,c);}
   foreach_position(p,a,bp)position_link(p,&b);
-  int bad=0;unsigned int table=b.counts?(unsigned int)b.counts->map.size():0;
+  int bad=0;unsigned int table=b.counts?(unsigned int)b.counts->size():0;
   for(int form=1;form<=4;++form){Book c={0};options.book_format=form>2?form-2:form;const char *f=form==1?"audit-read-1.dat":form==2?"audit-read-2.dat":form==3?"audit-read-3.dat":"audit-read-4.dat";
    if(form==3){int n0=b.n;book_grow_buckets(&b,(long long)b.n*64);if(b.n<=n0)return 2;} /* 3, 4: saved in the order of more buckets than a load makes */
    if(!book_save(&b,f)||!book_load(&c,f)||c.n_nodes!=b.n_nodes||c.file_format!=options.book_format||(form>2&&c.n>=b.n))return 2;
    foreach_position(p,a,bp){Position *q=book_probe(&c,&p->board);unsigned int n1[4],n2[4];if(!q){++bad;continue;}position_get_counts_n(p,&b,n1);position_get_counts_n(q,&c,n2);
     if(memcmp(n1,n2,16)||q->n_link!=p->n_link||memcmp(position_links(q),position_links(p),2*p->n_link)||q->leaf.move!=p->leaf.move||q->leaf.score!=p->leaf.score||q->level!=p->level||q->score.value!=p->score.value||q->score.lower!=p->score.lower||q->score.upper!=p->score.upper)++bad;}
    if(form>2){ /* the positions of a bucket keep the order of the file */
-    boost::unordered_flat_map<BookCountsKey,unsigned int,BookCountsHash> order;unsigned int k=0;foreach_position(p,a,bp)order[BookCountsKey{p->board.player,p->board.opponent}]=k++;
-    Book *cp=&c;for(a=cp->array;a<cp->array+cp->n;++a)for(int i=1;i<a->n;++i)if(order[BookCountsKey{a->positions[i-1].board.player,a->positions[i-1].board.opponent}]>order[BookCountsKey{a->positions[i].board.player,a->positions[i].board.opponent}])++bad;}
+    struct OrderKey{unsigned long long player,opponent;bool operator==(const OrderKey &k)const{return player==k.player&&opponent==k.opponent;}};
+    struct OrderHash{using is_avalanching=std::true_type;size_t operator()(const OrderKey &k)const{const Board bd={k.player,k.opponent};return (size_t)board_get_hash_code(&bd);}};
+    boost::unordered_flat_map<OrderKey,unsigned int,OrderHash> order;unsigned int k=0;foreach_position(p,a,bp)order[OrderKey{p->board.player,p->board.opponent}]=k++;
+    Book *cp=&c;for(a=cp->array;a<cp->array+cp->n;++a)for(int i=1;i<a->n;++i)if(order[OrderKey{a->positions[i-1].board.player,a->positions[i-1].board.opponent}]>order[OrderKey{a->positions[i].board.player,a->positions[i].board.opponent}])++bad;}
    book_free(&c);}
   options.book_format=0;
   for(int k=0;k<3;++k){ /* in another bucket order too, a damaged file is not loaded: one byte less (form 1), one bit changed (form 2), the first position twice (form 1) */
@@ -1269,7 +1500,7 @@ Board pb=b;if(e.n_empties&1){pb.player=b.opponent;pb.opponent=b.player;}for(int 
   free(cur);foreach_position(p,a,bp)position_link(p,&b);
   const unsigned int n=b.n_nodes;unsigned int (*ref)[4]=(unsigned int(*)[4])malloc((size_t)n*16),(*got)[4]=(unsigned int(*)[4])malloc((size_t)n*16);bool *was=(bool*)malloc(n);
   auto counts=[&](unsigned int (*o)[4]){unsigned int k=0;foreach_position(p,a,bp)position_get_counts_n(p,&b,o[k++]);};
-  auto table_ok=[&]()->bool{size_t in=0;foreach_position(p,a,bp)if(position_counts_in_table(p)){++in;if(!b.counts||b.counts->map.find(BookCountsKey{p->board.player,p->board.opponent})==b.counts->map.end())return false;}return in==(b.counts?b.counts->map.size():0);};
+  auto table_ok=[&]()->bool{size_t in=0;foreach_position(p,a,bp)if(position_counts_in_table(p)){++in;if(!b.counts||!b.counts->has(&p->board))return false;}return in==(b.counts?b.counts->size():0);};
   auto leaves=[&](int r){foreach_position(p,a,bp)if(board_count_empties(&p->board)==52){bool keep=r%3==0||((board_get_hash_code(&p->board)>>r)&(r%3==1?1:3))==0;p->leaf.move=keep?(unsigned char)first_bit(board_get_moves(&p->board)):NOMOVE;p->leaf.score=keep?0:-SCORE_INF;}};
   int differences=0,transitions=0;unsigned int root_lines=0;
   for(int r=0;r<9;++r){leaves(r);unsigned int k=0;foreach_position(p,a,bp)was[k++]=position_counts_in_table(p);
