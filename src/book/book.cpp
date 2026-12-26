@@ -2973,9 +2973,12 @@ static void position_feed_hash(const Position *position, const Board *board, con
  * @param search Hashtables container.
  * @param is_pv Flag to tell if the position is from the principal variation.
  * @param left Number of positions that may still be gone through (0: nothing more is stored).
+ * @param depth Number of moves and passes from the root.
  */
-static void board_feed_hash(Board *board, const Book *book, Search *search, const bool is_pv, int *left)
+static void board_feed_hash(Board *board, const Book *book, Search *search, const bool is_pv, int *left, const int depth = 0)
 {
+	// Even with a pass before every move, a game has at most 124 plies. A damaged book may have a cycle.
+	if (depth >= 128) *left = 0;
 	const Position *const position = (*left > 0) ? book_probe(book, board) : NULL;
 
 	if (position) {
@@ -2988,7 +2991,7 @@ static void board_feed_hash(Board *board, const Book *book, Search *search, cons
 		foreach_move(m, movelist) {
 			if (move == NOMOVE) move = m->x;
 			board_update(board, m);
-				board_feed_hash(board, book, search, is_pv && m->score == position->score.value, left);
+				board_feed_hash(board, book, search, is_pv && m->score == position->score.value, left, depth + 1);
 			board_restore(board, m);
 		}
 		if (*left > 0) position_feed_hash(position, board, move, is_pv, search);
@@ -3007,34 +3010,54 @@ static void board_feed_hash(Board *board, const Book *book, Search *search, cons
  */
 static void book_feed_hash_nearest(const Board *board, const Book *book, Search *search)
 {
-	struct Item { Board board; const Position *position; int move; bool is_pv; };
-	const size_t most = MIN(search->hash_table.n_hash, 4000000);
-	std::vector<Item, HeapAllocator<Item>> items;
-	boost::unordered_flat_map<BookCountsKey, bool, BookCountsHash, std::equal_to<BookCountsKey>, HeapAllocator<std::pair<const BookCountsKey, bool>>> seen; // (true: as a position of the principal variation)
+	struct Item { Board board; const Position *position; int move; bool is_pv; unsigned int next; };
+	const unsigned int most = MIN(search->hash_table.n_hash, 4000000);
+	if (!most) return;
+	// The bucket heads and links are indices plus one: they survive a move of the array by realloc().
+	unsigned int *seen = (unsigned int*) calloc(most, sizeof *seen);
+	Item *items = NULL;
+	unsigned int n = 0, size = 0;
 
-	const auto add = [&](const Board &b, const bool is_pv) {
+	const auto add = [&](const Board &b, const bool is_pv) -> bool {
 		const Position *const position = book_probe(book, &b);
-		if (position == NULL) return;
-		const auto [it, is_new] = seen.try_emplace(BookCountsKey{b.player, b.opponent}, is_pv);
-		if (!is_new && (it->second || !is_pv)) return;
-		it->second = is_pv;
-		items.push_back({b, position, NOMOVE, is_pv});
+		if (position == NULL) return true;
+		unsigned int &head = seen[board_get_hash_code(&b) % most];
+		for (unsigned int j = head; j; j = items[j - 1].next) {
+			if (board_equal(&items[j - 1].board, &b)) {
+				if (!is_pv || items[j - 1].is_pv) return true;
+				break; // (seen before, but not on the principal variation)
+			}
+		}
+		if (n == size) {
+			const unsigned int next = MIN(most, size ? 2 * size : 256);
+			Item *grown = (Item*) realloc(items, next * sizeof *items);
+			if (!grown) return false;
+			items = grown;
+			size = next;
+		}
+		items[n++] = {b, position, NOMOVE, is_pv, head};
+		head = n;
+		return true;
 	};
-	add(*board, true);
-	for (size_t i = 0; i < items.size(); ++i) {
+	bool ok = seen && add(*board, true);
+	for (unsigned int i = 0; ok && i < n; ++i) {
 		const Item item = items[i]; // (a copy: the array grows)
 		MoveList movelist;
 		Move *m;
 		position_get_moves(item.position, &item.board, &movelist);
 		foreach_move(m, movelist) {
 			if (items[i].move == NOMOVE) items[i].move = m->x;
-			if (items.size() >= most) break;
+			if (n >= most) break;
 			Board next = item.board;
 			board_update(&next, m);
-			add(next, item.is_pv && m->score == item.position->score.value);
+			if (!add(next, item.is_pv && m->score == item.position->score.value)) { ok = false; break; }
 		}
 	}
-	for (size_t i = items.size(); i-- > 0; ) position_feed_hash(items[i].position, &items[i].board, items[i].move, items[i].is_pv, search);
+	if (ok) {
+		for (unsigned int i = n; i-- > 0; ) position_feed_hash(items[i].position, &items[i].board, items[i].move, items[i].is_pv, search);
+	} else warn("book feed-hash: not enough memory\n");
+	free(items);
+	free(seen);
 }
 
 /**
