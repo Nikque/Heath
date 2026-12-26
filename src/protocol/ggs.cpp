@@ -17,6 +17,7 @@
 #include <assert.h>
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -158,6 +159,7 @@ typedef struct GGSClient {
 	const char *me;             /**< Edax's name on GGS */
 	bool is_playing;            /**< is Edax playing ? */
 	char playing_id[64];        /**< match id of our latest match ("": none); match_on/off also hold the watched matches */
+	GGSMatchType playing_type;  /**< type of our match, even after a notice about a watched match */
 	bool send_failed;           /**< a text could not be sent to its end: nothing follows it */
 	struct {
 		char game[64];          /**< id of the game ("": none) */
@@ -1121,8 +1123,9 @@ static bool ggs_board_cut(const Text *text)
 	if (!join && strncmp(first, "/os: update ", 12) != 0) return false;
 	if (strcmp(last, "|* to move") != 0 && strcmp(last, "|O to move") != 0) return true;
 	// (a match joined under way holds the first board and its moves before the board: "|<number of moves>" is above them)
+	if (join && !ggs_line_has(text, 1, 2)) return true;
 	n_moves = join ? string_to_int(text->line[1] + 1, 0) : 0;
-	return text->n_lines < (!join ? 17 : n_moves > 0 ? n_moves + 30 : 18);
+	return text->n_lines < (!join ? 17 : n_moves > 0 ? (long long) n_moves + 30 : 18);
 }
 
 /**
@@ -1428,7 +1431,10 @@ static void ui_ggs_play(UI *ui, int turn) {
 
 	real_time += time_clock();
 	snprintf(ui->ggs->own_clock[turn].game, sizeof ui->ggs->own_clock[turn].game, "%s", ui->ggs->board->id);
-	ui->ggs->own_clock[turn].left = left_before - (int) real_time - 1;
+	// (a time added after each move; one that is not added, or not at each move, is not counted: too little is safe)
+	const GGSClock *const clock = ui->ggs->board->clock + turn;
+	const int increment = (clock->inc_flag || clock->inc_move > 1) ? 0 : clock->inc_time;
+	ui->ggs->own_clock[turn].left = (int) MIN(INT_MAX, left_before - real_time - 1 + increment);
 
 	move_to_string(result->move, play->player, move);
 
@@ -1490,6 +1496,7 @@ static void ui_ggs_join(UI *ui) {
 	char buffer[258];
 	char s_move[4];
 	Play *play;
+	Board board;
 	int edax_turn, i;
 	
 	printf("[received GGS_BOARD_JOIN]\n");
@@ -1506,6 +1513,18 @@ static void ui_ggs_join(UI *ui) {
 		return ;
 	}
 
+	// After the connection was cut, the "join" of the game that goes on is the first notice of our match (no "+ match" comes).
+	// Only a pair of games has a game number after the match id.
+	GGSClient *const client = ui->ggs;
+	if (!client->is_playing) ggs_client_send(client, "tell /os open 0\n" );
+	client->is_playing = true;
+	client->playing_type = *client->board->match_type;
+	snprintf(client->playing_id, sizeof client->playing_id, "%s", client->board->id);
+	if (client->playing_type.is_synchro) {
+		char *const suffix = strrchr(client->playing_id, '.');
+		if (suffix && suffix != client->playing_id) *suffix = '\0';
+	}
+
 	// non synchro games => play a single match
 	if (!ui->ggs->board->match_type->is_synchro) play = ui->play;
 
@@ -1518,6 +1537,16 @@ static void ui_ggs_join(UI *ui) {
 			error("cannot play GGS move %s ?", move_to_string(ui->ggs->board->move_list[i], play->player, s_move));
 			break;
 		}
+	}
+	// the board of GGS is the right one, whatever the moves told
+	sprintf(buffer, "%s %c", client->board->board, client->board->turn);
+	const int turn = board_set(&board, buffer);
+	if (turn != BLACK && turn != WHITE) {
+		warn("GGS: bad player on turn '%c' in game %s\n", client->board->turn, client->board->id);
+		return;
+	}
+	if (turn != play->player || !board_equal(&board, &play->board)) {
+		if (!play_set_initial_board(play, &board, turn)) return;
 	}
 	printf("[%s's turn in game %s]\n", ui->ggs->board->player[play->player].name, ui->ggs->board->id);
 	board_print(&play->board, play->player, stdout);
@@ -1738,6 +1767,7 @@ void ui_loop_ggs(UI *ui) {
 			if (ggs_has_player(client->match_on->player, client->me)) {
 				printf("[received GGS_MATCH_ON]\n");
 				client->is_playing = true;
+				client->playing_type = *client->match_on->match_type;
 				snprintf(client->playing_id, sizeof client->playing_id, "%s", client->match_on->id);
 				ggs_client_send(client, "tell /os open 0\n" );
 			} else {
@@ -1756,8 +1786,8 @@ void ui_loop_ggs(UI *ui) {
 				play_stop_pondering(ui->play); // (it went on after a match of random games, until the next match)
 				play_stop_pondering(ui->play + 1);
 
-				if (!client->match_on->match_type->is_rand) {
-					if (client->match_on->match_type->is_synchro) {
+				if (!client->playing_type.is_rand) {
+					if (client->playing_type.is_synchro) {
 						printf("[store match #1]\n");
 						play_store(ui->play);
 						printf("[store match #2]\n");
