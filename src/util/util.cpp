@@ -237,31 +237,52 @@ void print_scientific(double v, const char *unit, FILE *f)
  * @param f Input stream.
  * @return NULL if the line is empty, the read line otherwise.
  */
-char* string_read_line(FILE *f)
+char* string_read_line(FILE *f, bool *complete)
 {
-	int c, i, n;
-	char *line;
-
-	n = 256; i = 0;
-	line = (char*) malloc(n);
-	if (line == NULL) fatal_error("Allocation error\n");
+	int c;
+	size_t i = 0, n = 256;
+	char *line = (char*) malloc(n);
+	if (line == NULL) goto exhausted;
 
 	while ((c = getc(f)) != EOF && c != '\n') {
+#ifdef _WIN32
+		// book の取り込みではバイナリで読み、終端記号の後にデータがないか調べる。
+		if (complete && c == 26) {
+			while ((c = getc(f)) != EOF) {
+				if (c != 26 && c != 0 && !isspace(c)) {
+					*complete = false;
+					free(line);
+					return NULL;
+				}
+			}
+			break;
+		}
+#endif
 		line[i++] = (char) c;
 		if (i == n) {
+			if (n > SIZE_MAX / 2) goto exhausted;
 			n *= 2;
-			line = (char*) realloc(line, n);
-			if (line == NULL) fatal_error("Allocation error\n");
+			char *larger = (char*) realloc(line, n);
+			if (larger == NULL) goto exhausted;
+			line = larger;
 		}
 	}
+#ifdef _WIN32
+	if (complete && c == '\n' && i && line[i - 1] == '\r') --i;
+#endif
 	line[i] = '\0';
-
 	if (i == 0 && c == EOF) {
 		free(line);
-		line = NULL;
+		return NULL;
 	}
-
 	return line;
+
+exhausted:
+	free(line);
+	if (!complete) fatal_error("Allocation error\n");
+	*complete = false;
+	error("Allocation error\n");
+	return NULL;
 }
 
 #if defined(LIB_BUILD) && defined(_WIN32)
@@ -326,16 +347,18 @@ static BOOL lib_move_file(const char *from, const char *to, const DWORD flags)
 static HANDLE lib_create_file(const char *path, const DWORD access, const DWORD share, LPSECURITY_ATTRIBUTES security, const DWORD disposition, const DWORD flags, HANDLE template_file)
 {
 	HANDLE h = INVALID_HANDLE_VALUE;
+	DWORD e = ERROR_INVALID_NAME;
 	int i, missing = 1;
 
 	for (i = 0; i < 2 && missing; ++i) {
 		wchar_t *wpath = lib_to_wide(path, lib_code_page[i]);
 		if (wpath) {
-			const DWORD e = (h = CreateFileW(wpath, access, share, security, disposition, flags, template_file)) != INVALID_HANDLE_VALUE ? ERROR_SUCCESS : GetLastError();
+			e = (h = CreateFileW(wpath, access, share, security, disposition, flags, template_file)) != INVALID_HANDLE_VALUE ? ERROR_SUCCESS : GetLastError();
 			missing = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND);
 			free(wpath);
 		}
 	}
+	if (h == INVALID_HANDLE_VALUE) SetLastError(e);
 	return h;
 }
 #endif

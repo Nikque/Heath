@@ -42,7 +42,7 @@ void print_scientific(double, const char*, FILE*);
  */
 char* string_duplicate(const char*);
 long long string_to_time(const char*);
-char* string_read_line(FILE*);
+char* string_read_line(FILE*, bool *complete = NULL);
 char* string_copy_line(FILE*);
 
 /**

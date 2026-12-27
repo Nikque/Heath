@@ -34,6 +34,44 @@ class Protocol(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_extract_empty(self):
+        source = self.tmp / "empty.txt"
+        source.write_bytes(b"")
+        for cmd in ("problem", "tofen"):
+            with self.subTest(cmd=cmd):
+                target = self.tmp / "output.txt"
+                target.write_bytes(b"keep")
+                self.run_edax([], f"base {cmd} {source} 59 {target}\n".encode(COMMAND_ENCODING))
+                self.assertEqual(target.read_bytes(), b"")
+
+    def test_extract_cut_pgn(self):
+        source = self.tmp / "input.pgn"
+        target = self.tmp / "output.txt"
+        for tail in (b'[Event "cut', b'[Event "cut"]\n1. f', b'1. f'):
+            source.write_bytes(b'[Event "first"]\n1. f5 *\n' + tail)
+            for cmd in ("problem", "tofen"):
+                with self.subTest(tail=tail, cmd=cmd):
+                    target.write_bytes(b"keep")
+                    self.run_edax([], f"base {cmd} {source} 59 {target}\n".encode(COMMAND_ENCODING))
+                    self.assertEqual(target.read_bytes(), b"keep")
+
+    def test_extract_incomplete(self):
+        source = self.tmp / "input.edx"
+        target = self.tmp / "output.txt"
+        for cmd in ("problem", "tofen"):
+            for partial in (False, True):
+                source.unlink(missing_ok=True)
+                if partial:
+                    games = self.tmp / "games.txt"
+                    games.write_bytes(b"f5d6\n")
+                    self.run_edax([], f"base convert {games} {source}\n".encode(COMMAND_ENCODING))
+                    self.assertGreater(source.stat().st_size, 0)
+                    with source.open("ab") as f:
+                        f.write(b"x")
+                target.write_bytes(b"keep")
+                self.run_edax([], f"base {cmd} {source} 59 {target}\n".encode(COMMAND_ENCODING))
+                self.assertEqual(target.read_bytes(), b"keep")
+
     def run_edax(self, args, data):
         result = subprocess.run(
             [str(EXECUTABLE), "-n", "1", "-h", "10", "-book-file", str(self.book)] + args,

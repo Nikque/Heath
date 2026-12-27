@@ -1007,7 +1007,7 @@ static bool position_read(Position *position, BookStream *s, Book *book)
  * @param depth Depth told by the file (unchanged if the lines read do not tell it).
  * @return 1 if a position was read, 0 if the line holds no position, -1 at the end of the file.
  */
-static int position_import(Position *position, FILE *f, const bool verbose, int *depth)
+static int position_import(Position *position, FILE *f, const bool verbose, int *depth, bool *complete)
 {
 	char *line, *s, *old;
 	const char *wrong = NULL;
@@ -1015,7 +1015,7 @@ static int position_import(Position *position, FILE *f, const bool verbose, int 
 	Move move;
 
 	for (;;) {
-		if ((line = string_read_line(f)) == NULL) return -1;
+		if ((line = string_read_line(f, complete)) == NULL) return -1;
 		s = parse_skip_spaces(line);
 		if (strncmp(s, "% depth ", 8) == 0) {
 			value = 0; parse_int(s + 8, &value);
@@ -4574,7 +4574,8 @@ void book_load_at_startup(Book *book)
  */
 bool book_import(Book *book, const char *file)
 {
-	FILE *f = file_open(file, "r");
+	bool complete = true;
+	FILE *f = file_open(file, "rb");
 	if (f) {
 		PositionArray *a;
 		Position *p, position;
@@ -4590,7 +4591,7 @@ bool book_import(Book *book, const char *file)
 			return false;
 		}
 		// a line that holds no position is skipped (the first ones are explained), not the rest of the file
-		while ((r = position_import(&position, f, n_wrong < 10, &depth)) >= 0) {
+		while ((r = position_import(&position, f, n_wrong < 10, &depth, &complete)) >= 0) {
 			if (r == 0) { ++n_wrong; continue; }
 			position_unique(&position); // (a board written in another orientation: in the bucket of its unique board, where it is looked for)
 			if (book_add(book, &position) < 0) break; // (memory exhausted: book->failed)
@@ -4601,10 +4602,10 @@ bool book_import(Book *book, const char *file)
 		}
 		bprint("importing book from %s... %u positions", file, book->n_nodes);
 		if (n_wrong) warn("%lld lines of %s hold no position: skipped\n", n_wrong, file);
-		if (book->n_nodes == 0 || book->failed || ferror(f)) { // a part of the file only is not imported: the current book is kept
+		if (book->n_nodes == 0 || book->failed || !complete || ferror(f)) { // a part of the file only is not imported: the current book is kept
 			bprint("\n");
 			if (book->failed) error("\"%s\" was not imported (see above)\n", file); // (memory exhausted, or too many positions)
-			else if (ferror(f)) error("cannot read \"%s\"\n", file);
+			else if (!complete || ferror(f)) error("cannot read \"%s\"\n", file);
 			else error("no position found in \"%s\"\n", file);
 			fclose(f);
 			book_free(book);
@@ -4655,11 +4656,16 @@ FILE* book_text_create(const char *file, char **tmp)
 	*tmp = (char*) malloc(strlen(file) + 32);
 	if (*tmp == NULL) return NULL;
 #ifdef _WIN32
-	sprintf(*tmp, "%s.saving.%lu", file, (unsigned long) GetCurrentProcessId());
+	const unsigned long pid = GetCurrentProcessId();
 #else
-	sprintf(*tmp, "%s.saving.%lu", file, (unsigned long) getpid());
+	const unsigned long pid = (unsigned long) getpid();
 #endif
-	f = file_open(*tmp, "w");
+	for (int i = 0; i < 100; ++i) {
+		if (i == 0) sprintf(*tmp, "%s.saving.%lu", file, pid);
+		else sprintf(*tmp, "%s.saving.%lu.%d", file, pid, i);
+		f = file_open(*tmp, "wx");
+		if (f || errno != EEXIST) break;
+	}
 	if (f == NULL) {
 		free(*tmp);
 		*tmp = NULL;
@@ -4864,7 +4870,7 @@ static bool book_save_to(Book *book, const char *file, const bool keep_replaced)
 		}
 	}
 	// the data must be on disk before the new file replaces the book
-	if (r == 7 && fflush(f) != 0) r = 0;
+	if (r == 7 && (fflush(f) != 0 || ferror(f))) r = 0;
 #ifdef _WIN32
 	if (r == 7 && _commit(_fileno(f)) != 0) r = 0;
 #else
