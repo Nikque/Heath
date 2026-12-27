@@ -1,8 +1,18 @@
+#include "../src/util/cpp_headers.h"
+#include <stdlib.h>
+// the list of the files that could not be read cannot grow
+static void *blocked_marks;
+static void *test_realloc(void *ptr, size_t size) {
+ if(blocked_marks && ptr==blocked_marks) return NULL;
+ return realloc(ptr,size);
+}
+#define realloc test_realloc
 #define BOOK_ANALYZE_TEST
 #define main edax_original_main
 #define BOOK_FEED_HASH_MOST 100000 /* (book feed-hash follows every line up to this number: a small book is large here) */
 #include "../src/all.cpp"
 #undef main
+#undef realloc
 #include "stabwindow-reference.h"
 static unsigned rng=0x651197;
 static unsigned rr(void){rng^=rng<<13;rng^=rng>>17;return rng^=rng<<5;}
@@ -629,6 +639,76 @@ base_free(&b);remove(name[k]);}
   {GGSEvent e;memset(&e,0,sizeof e);lock_init(&e);e.loop=true;e.time=real_clock()-60000;e.buffer=(char*)calloc(1,4096);strcpy(e.buffer,"/os: open 1\n");Text x;text_init(&x);
    const bool told=ggs_event_peek(&e,&x);printf("GGSCUT another message without a next line: told=%d (1 expected)\n",told);ok=ok&&told;text_free(&x);free(e.buffer);lock_free(&e);}
   if(!ok)return 2;}
+ else if(!strcmp(t,"ggscr")){
+  GGSEvent e={};lock_init(&e);e.loop=true;e.time=real_clock()-1000;
+  char buf[256]=": Enter login (yours, or one you'd like to use).\r";e.buffer=buf;
+  Text x;text_init(&x);
+  bool login=ggs_event_peek(&e,&x)&&ggs_login(&x);text_free(&x);
+  strcpy(buf,"\n: Enter your password.\r");text_init(&x);
+  bool password=ggs_event_peek(&e,&x)&&ggs_password(&x);text_free(&x);
+  e.loop=false;strcpy(buf,"one\rtwo\r");
+  bool received=!ggs_event_is_closed(&e);
+  for(const char *line:{"one","two"}){
+   text_init(&x);if(!ggs_event_peek(&e,&x)||strcmp(x.line[0],line))received=false;text_free(&x);}
+  received=received&&ggs_event_is_closed(&e);lock_free(&e);
+  printf("GGSCR login=%d password=%d closed=%d\n",login,password,received);
+  if(!login||!password||!received)return 2;}
+ else if(!strcmp(t,"ggsstore")||!strcmp(t,"ggsexit")){
+  init_engine(1);options.can_ponder=false;options.level=1;options.book_file=(char*)"audit-ggsstore.dat";
+  UI *ui=ui_new();GGSClient *c=ui->ggs=(GGSClient*)calloc(1,sizeof *c);if(!c)return 2;
+  c->me="edax";c->send_failed=true;c->event.socket=-1;c->event.me=c->me;c->event.playing_id=c->playing_id;
+  lock_init(&c->event);c->event.buffer=string_duplicate("/os: + match .2 1700 edax 1600 opp 8 R\n/os: + match .3 1700 edax 1600 opp 8 R\n");
+  if(!thread_create(&c->event.thread,[](void*)->void*{return NULL;},NULL))return 2;
+  for(int i=0;i<2;i++){play_init(ui->play+i,&ui->book);play_new(ui->play+i);ui->play[i].search.cancel_pending=&c->event.next_match;}
+  bool ok=true;
+  if(!strcmp(t,"ggsexit")){
+   // the ponder looks at the pointer after it has been told to stop
+   struct Probe{Play *p;bool seen;} probe[2]={};
+   for(int i=0;i<2;i++){
+    Play *p=probe[i].p=ui->play+i;p->state=IS_PONDERING;p->search.stop=RUNNING;
+    if(!thread_create(&p->ponder.thread,[](void *arg)->void*{
+     Probe *q=(Probe*)arg;Search *s=&q->p->search;
+     for(;;){spin_lock(s);bool stopped=s->stop==STOP_PONDERING;if(stopped)q->seen=s->cancel_pending!=NULL;spin_unlock(s);
+      if(stopped)break;relax(1);}
+     q->p->state=IS_WAITING;return NULL;},probe+i))return 2;
+    p->ponder.launched=true;}
+   ui_free_ggs(ui);ok=probe[0].seen&&probe[1].seen;
+   printf("GGSEXIT %d %d\n",probe[0].seen,probe[1].seen);
+  }else{
+   ui->book.search=&ui->play->search;book_new(&ui->book,1,56);ui->book.need_saving=false;
+   const char *moves[]={"F5","D6","C3"};
+   ggs_join_told(c,".1","8r14",moves,3,3,"1:00/0:00/0:20");ui_ggs_join(ui);
+   const unsigned before=ui->book.n_nodes;
+   ui_loop_ggs(ui);
+   printf("GGSSTORE %u -> %u\n",before,ui->book.n_nodes);
+   ok=!c->playing_type.is_rand&&!strcmp(c->playing_id,".3")&&ui->play->n_game==3&&before==ui->book.n_nodes;
+   ui_free_ggs(ui);remove(options.book_file);
+  }
+  ui_delete(ui);if(!ok)return 2;}
+ else if(!strcmp(t,"saveexclusive")){
+  UI *ui=ui_new();Play *p=ui->play;board_init(&p->initial_board);p->initial_player=BLACK;p->n_game=1;p->game[0].x=F5;
+  FILE *f;const char *names[]={"audit-exclusive.txt.saving","audit-exclusive.txt.saving.0"};
+  for(auto name:names){OPEN(f,name,"wb");fputs("keep",f);fclose(f);}
+  play_save(p,"audit-exclusive.txt");ui_delete(ui);
+  bool ok=true;
+  for(auto name:names){f=fopen(name,"rb");char b[5]={};if(!f||fread(b,1,5,f)!=4||strcmp(b,"keep"))ok=false;if(f)fclose(f);remove(name);}
+  OPEN(f,"audit-exclusive.txt","r");Game g;game_init(&g);game_import_text(&g,f);fclose(f);remove("audit-exclusive.txt");
+  printf("SAVEEXCLUSIVE kept=%d move=%d\n",ok,g.move[0]);if(!ok||g.move[0]!=F5)return 2;}
+ else if(!strcmp(t,"loadmark")){
+  init_engine(1);UI *ui=ui_new();play_init(ui->play,&ui->book);ui->book.search=&ui->play->search;book_new(&ui->book,1,56);
+  FILE *f;OPEN(f,"audit-mark.dat","wb");fputs("bad",f);fclose(f);
+  Book empty={};if(book_load(&empty,"audit-mark.dat")||!book_unread.mark)return 2;
+  Book src={};book_init(&src);Position p;position_init(&p);board_init(&p.board);p.level=1;
+  unsigned int big[]={70000,0,0,70000};
+  if(!position_set_counts_n(&p,&src,big)||book_add(&src,&p)<=0||!book_save(&src,"audit-high.dat"))return 2;
+  book_free(&src);blocked_marks=book_unread.mark;ba_test_alloc_fail=0;
+  bool loaded=play_book_load(ui->play,"audit-high.dat");blocked_marks=NULL;ba_test_alloc_fail=-1;
+  bool kept=ui->book.need_saving&&ui->book.n_nodes==1;
+  bool saved=book_save(&ui->book,"audit-other.dat");
+  printf("LOADMARK loaded=%d kept=%d saved=%d\n",loaded,kept,saved);
+  book_free(&ui->book);play_free(ui->play);ui_delete(ui);book_unread_forget();
+  remove("audit-mark.dat");remove("audit-high.dat");remove("audit-other.dat");
+  if(loaded||!kept||!saved)return 2;}
  /* S1: GGS next match notice arriving right before search_run() must not be overwritten by RUNNING */
  else if(!strcmp(t,"ggsnextstop")){
   init_engine(1);options.can_ponder=false;options.level=14;options.book_allowed=false;options.play_type=EDAX_TIME_PER_GAME;
@@ -691,25 +771,26 @@ base_free(&b);remove(name[k]);}
   int ok=1;
   static const char *const who="|edax (1500) * 1:00/0:00/0:20\n|opp (1500) O 1:00/0:00/0:20\n",
    *const grid_sp="|\n|   A B C D E F G H\n| 1 - - - - - - - - 1 \n| 2 - - - - - - - - 2 \n| 3 - - - - - - - - 3 \n| 4 - - - O * - - - 4 \n| 5 - - - * O - - - 5 \n| 6 - - - - - - - - 6 \n| 7 - - - - - - - - 7 \n| 8 - - - - - - - - 8 \n|   A B C D E F G H\n|\n|* to move  \n";
-  char lf[3][2048],crlf[3][4096];
+  char lf[3][2048],crlf[3][4096],cr_only[3][2048];
   sprintf(lf[0],"/os: update .7.0 s8r14 K?\n| 1: F5/0.00/1.00\n%s%s",who,grid_sp);
   sprintf(lf[1],"/os: join .7.0 s8r14 K?\n|0\n|move 0 --\n%s%s",who,grid_sp);
   sprintf(lf[2],"/os: join .7.0 s8r14 K?\n|2\n%s%s|  1: F5/0.00/1.00\n|  2: D6/0.00/1.00\n%s%s",who,grid_sp,who,grid_sp);
   for(int k=0;k<3;++k){
+   strcpy(cr_only[k],lf[k]);for(char *q=cr_only[k];*q;++q)if(*q=='\n')*q='\r';
    char *d=crlf[k];for(const char *s=lf[k];*s;++s){if(*s=='\n')*d++='\r';*d++=*s;}*d='\0';
   }
   /* 1) complete board with trailing spaces and NO next message */
-  for(int k=0;k<3;++k)for(int cr=0;cr<2;++cr){
-   const char *src=cr?crlf[k]:lf[k];
+  for(int k=0;k<3;++k)for(int cr=0;cr<3;++cr){
+   const char *src=cr==2?cr_only[k]:cr?crlf[k]:lf[k];
    GGSEvent e;memset(&e,0,sizeof e);lock_init(&e);e.loop=true;e.time=real_clock()-60000;e.buffer=(char*)calloc(1,4096);strcpy(e.buffer,src);
    Text x;text_init(&x);GGSBoard board;memset(&board,0,sizeof board);
    const bool got=ggs_event_peek(&e,&x),parsed=got&&ggs_board(&board,&x);
-   printf("GGSLINE trailing space board %d (%s) alone: peek=%d parsed=%d (1 expected)\n",k,cr?"CRLF":"LF",got,parsed);
+   printf("GGSLINE trailing space board %d (%s) alone: peek=%d parsed=%d (1 expected)\n",k,cr==2?"CR":cr?"CRLF":"LF",got,parsed);
    ok=ok&&parsed;text_free(&x);ggs_MBR_free(&board);free(e.buffer);lock_free(&e);
   }
   /* 2) cut at EVERY single byte boundary (LF and CRLF, including between \\r and \\n) */
-  for(int k=0;k<3;++k)for(int cr=0;cr<2;++cr){
-   const char *src=cr?crlf[k]:lf[k];const int size=(int)strlen(src);int early=0,lost=0;
+  for(int k=0;k<3;++k)for(int cr=0;cr<3;++cr){
+   const char *src=cr==2?cr_only[k]:cr?crlf[k]:lf[k];const int size=(int)strlen(src);int early=0,lost=0;
    for(int cut=1;cut<size;++cut){
     GGSEvent e;memset(&e,0,sizeof e);lock_init(&e);e.loop=true;e.time=real_clock()-60000;e.buffer=(char*)calloc(1,8192);memcpy(e.buffer,src,cut);
     Text x;text_init(&x);GGSBoard board;memset(&board,0,sizeof board);
@@ -718,7 +799,7 @@ base_free(&b);remove(name[k]);}
     if(!ggs_event_peek(&e,&x)||!ggs_board(&board,&x))++lost;
     text_free(&x);ggs_MBR_free(&board);free(e.buffer);lock_free(&e);
    }
-   printf("GGSLINE board %d (%s) byte-split (%d cuts): early=%d lost=%d (0 expected)\n",k,cr?"CRLF":"LF",size-1,early,lost);
+   printf("GGSLINE board %d (%s) byte-split (%d cuts): early=%d lost=%d (0 expected)\n",k,cr==2?"CR":cr?"CRLF":"LF",size-1,early,lost);
    ok=ok&&!early&&!lost;
   }
   if(!ok)return 2;}
@@ -1027,6 +1108,18 @@ base_free(&b);remove(name[k]);}
    book_negamax(&k);
    unsigned int rc[4];position_get_counts_n(book_root(&k),&k,rc);
    if(rc[3]<65535||!k.counts||k.counts->size()<1){printf("COUNTSOOM setup root_lines=%u\n",rc[3]);book_free(&k);return 2;}
+   // fail in the table of counts that is made after the initialization, when the positions read are counted
+   book_export(&k,"audit-recount.txt");
+   {init_engine(1);UI *ui=ui_new();play_init(ui->play,&ui->book);ui->book.search=&ui->play->search;
+    book_new(&ui->book,1,56);
+    for(int nt:{1,4}){
+     options.n_task=nt;ba_test_alloc_fail=1;
+     play_book_import(ui->play,"audit-recount.txt");
+     bool hit=ba_test_alloc_fail<0;ba_test_alloc_fail=-1;
+     bool kept=ui->book.n_nodes==1&&ui->book.need_saving&&!ui->book.failed;
+     printf("IMPORTRECOUNT tasks=%d hit=%d kept=%d\n",nt,hit,kept);
+     if(!hit||!kept)ok=0;}
+    options.n_task=1;book_free(&ui->book);play_free(ui->play);ui_delete(ui);remove("audit-recount.txt");}
    for(int mode=0;mode<5;++mode){
     book_counts_free(&k);foreach_position(p,a,bp)position_put_counts(p,0,0,0,0);
     if(mode==4){ /* pre-fill 12 dummy entries so the first negamax overflow triggers table growth (16->32) */

@@ -3987,28 +3987,25 @@ static int book_unread_find(const char *file)
 }
 
 /**
- * @brief Mark a file that could not be loaded.
- * @param file File name.
- * @param unopened The file could not be opened (else: it could not be read as a book).
+ * @brief Make room, before a file is loaded, for the mark of a file that could not be loaded (-1: no memory).
  */
-static void book_unread_add(const char *file, const bool unopened)
+static int book_unread_reserve(const char *file)
 {
 	BookUnreadMark *marks;
 	char *name;
 	int i;
 
-	if (file == NULL) return;
-	if ((i = book_unread_find(file)) >= 0) { book_unread.mark[i].unopened = unopened; return; }
+	if ((i = book_unread_find(file)) >= 0) return i;
 	marks = (BookUnreadMark*) realloc(book_unread.mark, (book_unread.n + 1) * sizeof *marks);
 	if (marks) book_unread.mark = marks;
 	name = marks ? string_duplicate(file) : NULL;
 	if (name == NULL) {
-		book_unread_untracked = true;
 		error("cannot allocate the mark of %s, which could not be loaded\n", file);
-		return;
+		return -1;
 	}
 	book_unread.mark[book_unread.n].file = name;
-	book_unread.mark[book_unread.n++].unopened = unopened;
+	book_unread.mark[book_unread.n].unopened = true;
+	return book_unread.n++;
 }
 
 /**
@@ -4384,13 +4381,23 @@ bool book_load(Book *book, const char *file)
 	FILE *f;
 
 	f = book_open(file);
-	if (f == NULL && errno != ENOENT) { // the file exists (or may exist) but cannot be opened: not a new book, nor a damaged one
-		error("Cannot open opening book %s; it is not loaded, and no save replaces it (it may be used by another program)\n", file);
-		book_unread_add(file, true);
+	if (f == NULL && errno == ENOENT) {
+		book_new(book, options.level, 60 - get_book_depth(options.level));
+		return false;
+	}
+	const int mark = book_unread_reserve(file);
+	if (mark < 0) {
+		if (f) fclose(f);
 		book_set_unloaded(book);
 		return false;
 	}
-	if (f) {
+	if (f == NULL) { // the file exists (or may exist) but cannot be opened: not a new book, nor a damaged one
+		error("Cannot open opening book %s; it is not loaded, and no save replaces it (it may be used by another program)\n", file);
+		book_unread.mark[mark].unopened = true;
+		book_set_unloaded(book);
+		return false;
+	}
+	{
 		Book loaded = {};
 		BookStream stream = {};
 		Position p, *pool = NULL;
@@ -4515,7 +4522,7 @@ bool book_load(Book *book, const char *file)
 
 		info("done\n");
 		fclose(f);
-		book_unread_remove(book_unread_find(file));
+		book_unread_remove(mark);
 		if (book_replaced_file && strcmp(file, book_replaced_file) == 0) book_set_replaced_file(NULL); // (the book in memory is the one of the file again)
 		*book = loaded;
 		return true;
@@ -4523,12 +4530,9 @@ bool book_load(Book *book, const char *file)
 book_load_failed:
 		book_stream_close(&stream);
 		fclose(f);
-		book_unread_add(file, false); // a save to this file keeps it under another name (see book_save)
+		book_unread.mark[mark].unopened = false; // a save to this file keeps it under another name (see book_save)
 		if (loaded.array) book_free(&loaded);
 		book_set_unloaded(book);
-		return false;
-	} else {
-		book_new(book, options.level, 60 - get_book_depth(options.level));
 		return false;
 	}
 }
@@ -4549,6 +4553,8 @@ book_load_failed:
 void book_load_at_startup(Book *book)
 {
 	if (!book_load(book, options.book_file) && book->array == NULL) {
+		// at the start there is no former book, and a new one is made: a file that could not be marked is not replaced either
+		if (book_unread_find(options.book_file) < 0) book_unread_untracked = true;
 		book_new(book, options.level, 60 - get_book_depth(options.level));
 		book->need_saving = false;
 	}

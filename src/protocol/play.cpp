@@ -260,8 +260,12 @@ void play_save(Play *play, const char *file)
 		warn("Cannot allocate temporary file name for %s\n", file);
 		return;
 	}
-	sprintf(tmp_file, "%s.saving", file);
-	f = file_open(tmp_file, save == game_write ? "wb" : "w");
+	// another program may be saving the same game: its temporary file is left alone
+	for (i = 0; i < 100; ++i) {
+		sprintf(tmp_file, "%s.saving.%d", file, i);
+		f = file_open(tmp_file, save == game_write ? "wbx" : "wx");
+		if (f || errno != EEXIST) break;
+	}
 	if (f == NULL) {
 		warn("Cannot open file %s\n", tmp_file);
 		free(tmp_file);
@@ -1281,16 +1285,21 @@ void play_book_import(Play *play, const char *file)
 
 	next.search = book->search;
 	if (book_import(&next, file)) {
-		book_free(book);
-		*book = next;
-		book_set_loaded_file(file, true); // the book file still holds the previous book: see book_save_to_book_file()
-		book_link(book);
-		book_fix(book);
-		book_negamax(book);
-		book_sort(book);
-	} else {
-		warn("Book %s was not imported; current book retained\n", file);
+		// the former book is kept until the new one has been counted: without memory for the table of counts they would be cut
+		book_link(&next);
+		if (!next.failed && book_fix(&next)) {
+			book_negamax(&next);
+			if (!next.failed) {
+				book_sort(&next);
+				book_free(book);
+				*book = next;
+				book_set_loaded_file(file, true);
+				return;
+			}
+		}
+		book_free(&next);
 	}
+	warn("Book %s was not imported; current book retained\n", file);
 }
 
 /**

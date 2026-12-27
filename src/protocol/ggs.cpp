@@ -52,6 +52,7 @@
 typedef struct Text {
 	const char** line; /**< array of lines */
 	int n_lines;       /**< number of lines */
+	bool has_lf;       /**< a line of this message ended with a line feed */
 } Text;
 
 /** GGS clock (to play a game) */
@@ -159,6 +160,7 @@ typedef struct GGSClient {
 	GGSEvent event;             /**< ggs event */
 	const char *me;             /**< Edax's name on GGS */
 	bool is_playing;            /**< is Edax playing ? */
+	bool joined[2];             /**< boards received for this match, indexed as play[] */
 	char playing_id[64];        /**< match id of our latest match ("": none); match_on/off also hold the watched matches */
 	GGSMatchType playing_type;  /**< type of our match, even after a notice about a watched match */
 	bool send_failed;           /**< a text could not be sent to its end: nothing follows it */
@@ -196,7 +198,8 @@ static const GGSMatchType GGS_MATCH_TYPE_INI = {0, 0, 0, 0, 0, 0, 0, 0};
 static void text_init(Text *text)
 {
 	text->line = NULL;
-	text->n_lines =0;
+	text->n_lines = 0;
+	text->has_lf = false;
 }
 
 /**
@@ -261,15 +264,14 @@ static void text_free(Text *text)
  * @param line Newly allocated line of text.
  * @return buffer's remaining.
  */
-static char *ggs_parse_line(const char *buffer, char **line)
+static char *ggs_parse_line(const char *buffer, char **line, const bool wait_lf)
 {
 	int n, len;
 	assert(buffer);
 
 	*line = NULL;
-	// ("\r" at the end of what has come: the "\n" of the same end of line may still be on its way. The line waits for it)
 	for (n = 0; buffer[n] && buffer[n] != '\n' && buffer[n] != '\r'; ++n) ;
-	if (buffer[n] == '\n' || (buffer[n] == '\r' && buffer[n + 1])) { /* complete line found */
+	if (buffer[n] == '\n' || (buffer[n] == '\r' && (!wait_lf || buffer[n + 1]))) { /* complete line found */
 		len = n;
 		*line = (char*) malloc(len + 1);
 		if (*line == NULL) fatal_error("Allocation error\n");
@@ -305,14 +307,21 @@ static bool ggs_line_has(const Text *text, const int i, const size_t n)
  * @param text Text.
  * @return buffer's remaining.
  */
-static char* ggs_parse_text(const char *buffer, Text *text)
+static char* ggs_parse_text(const char *buffer, Text *text, const bool connected)
 {
 	char *line;
 	assert(buffer);
 
+	// the line feed that follows the "\r" at the end of what came before: not the start of another message
+	if (*buffer == '\n') {
+		if (text->n_lines) text->has_lf = true;
+		++buffer;
+	}
 	while (buffer[0] == '|' || text->n_lines == 0) {
-		buffer = ggs_parse_line(buffer, &line);
+		// (a server that ends its lines with "\r" alone is read too; where the lines end with "\r\n", a "\r" at the end of what has come waits for its "\n")
+		buffer = ggs_parse_line(buffer, &line, connected && text->has_lf);
 		if (!line) break;
+		if (buffer[-1] == '\n') text->has_lf = true;
 		text_add_line(text, line);
 	};
 
@@ -1033,7 +1042,7 @@ static bool ggs_event_is_closed(GGSEvent *event)
 	bool closed;
 
 	lock(event);
-	closed = !event->loop && strchr(event->buffer, '\n') == NULL;
+	closed = !event->loop && strpbrk(event->buffer, "\r\n") == NULL;
 	unlock(event);
 
 	return closed;
@@ -1171,14 +1180,14 @@ static bool ggs_event_peek(GGSEvent *event, Text *text)
 
 	lock(event);
 	if (*event->buffer) {
-		s = ggs_parse_text(event->buffer, text);
+		s = ggs_parse_text(event->buffer, text, event->loop);
 		if (s > event->buffer) memmove(event->buffer, s, strlen(s) + 1);
 	}
 	// a message ends where the next one starts (a line that does not start with '|'); when everything received
 	// is read, its last lines may still be on the way: it ends when nothing more comes for a while (up to
 	// v4.5.5-nikque.15 it was taken as complete at once, and its next lines as another message). A board that is cut has no
 	// limit: when a packet is lost, its second half is sent again after more than 50 ms.
-	if (!event->loop && !strchr(event->buffer, '\n')) event->buffer[0] = '\0';
+	if (!event->loop && !strpbrk(event->buffer, "\r\n")) event->buffer[0] = '\0';
 	if (text->n_lines > 0) {
 		if (!event->loop) ok = true;
 		else if (*event->buffer) ok = (*event->buffer != '|');
@@ -1526,20 +1535,18 @@ static void ui_ggs_store_match(UI *ui)
 	play_stop_pondering(ui->play + 1);
 
 	if (!client->playing_type.is_rand && ui->book.array != NULL && ui->book.search != NULL) {
-		if (client->playing_type.is_synchro) {
-			printf("[store match #1]\n");
-			play_store(ui->play);
-			printf("[store match #2]\n");
-			play_store(ui->play + 1);
-		} else {
-			printf("[store match]\n");
-			play_store(ui->play);
+		for (int i = 0; i < (client->playing_type.is_synchro ? 2 : 1); ++i) {
+			if (!client->joined[i]) continue;
+			if (client->playing_type.is_synchro) printf("[store match #%d]\n", i + 1);
+			else printf("[store match]\n");
+			play_store(ui->play + i);
 		}
 		// a book that could not be saved is saved again later (at the end): up to v4.5.5-nikque.15 it was not
 		if (ui->book.need_saving && book_save(&ui->book, options.book_file)) {
 			ui->book.need_saving = false;
 		}
 	}
+	client->joined[0] = client->joined[1] = false;
 }
 
 /**
@@ -1593,6 +1600,7 @@ static void ui_ggs_join(UI *ui) {
 	if (!ui->ggs->board->match_type->is_synchro) play = ui->play;
 
 	// set board
+	client->joined[play - ui->play] = false;
 	sprintf(buffer, "%s %c", ui->ggs->board->board_init, ui->ggs->board->turn_init);
 	play_set_board(play, buffer);
 
@@ -1612,6 +1620,7 @@ static void ui_ggs_join(UI *ui) {
 	if (turn != play->player || !board_equal(&board, &play->board)) {
 		if (!play_set_initial_board(play, &board, turn)) return;
 	}
+	client->joined[play - ui->play] = true;
 	printf("[%s's turn in game %s]\n", ui->ggs->board->player[play->player].name, ui->ggs->board->id);
 	board_print(&play->board, play->player, stdout);
 
@@ -1929,10 +1938,10 @@ void ui_loop_ggs(UI *ui) {
  * @param ui User Interface.
  */
 void ui_free_ggs(UI *ui) {
-	ui->play[0].search.cancel_pending = NULL;
-	ui->play[1].search.cancel_pending = NULL;
 	play_free(ui->play);
 	play_free(ui->play + 1);
+	ui->play[0].search.cancel_pending = NULL;
+	ui->play[1].search.cancel_pending = NULL;
 	ui_book_save_at_end(ui, false);
 	book_free(&ui->book);
 	ggs_client_free(ui->ggs);
