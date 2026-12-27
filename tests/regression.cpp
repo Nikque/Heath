@@ -1,4 +1,7 @@
 #include "../src/util/cpp_headers.h"
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
