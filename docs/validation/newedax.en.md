@@ -4,6 +4,17 @@ Tests and measurements done for each version, moved without changes from the for
 
 For what changed, see the [release notes](../../RELEASE-NOTES.md). "Above" and "below" in the text refer to positions in the former document.
 
+## v4.5.5-heath.26.1
+
+Tests of what happens when a save fails, and of GGS. Windows 11 on a Ryzen 9 9950X, and Linux (x86-64-v3, GCC 14).
+
+| Checked | Result |
+|---|---|
+| 122 regression tests (23 new ones, which make writes fail, memory run out, two programs save at the same time and GGS lines arrive in parts) | Passed. On Linux, 121 passed: the other one is for Windows only |
+| Tests of learning and analyzing books | Passed |
+| 23 files of games and books, written before and after the fixes | The same but for the time of the save |
+| Node counts with one thread (midgame at levels 16 and 18, fforum-20-39) | The same as in heath.26 |
+
 ## v4.5.5-heath.26
 
 100% reported by a search that is stopped (the main fix of this version):

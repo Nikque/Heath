@@ -12,6 +12,7 @@ The table lists corresponding releases. Fixes to shared functionality are carrie
 
 | Heath (newedax) | C (nikque) | C (eval2) |
 |---|---|---|
+| heath.26.1 | nikque.39 | eval2.26 |
 | heath.26 | nikque.38 | eval2.25 |
 | heath.25 | nikque.37 | eval2.24 |
 | heath.24 | nikque.36 | eval2.23 |
@@ -39,6 +40,43 @@ The table lists corresponding releases. Fixes to shared functionality are carrie
 | newedax.3 | nikque.18 | eval2.6 |
 | newedax.2 | nikque.18 | eval2.6 |
 | newedax.1 | nikque.17 | eval2.5 |
+
+---
+
+## v4.5.5-heath.26.1
+
+An update of v4.5.5-heath.26 with fixes only, for books and game files that could be lost when a save failed, and for GGS. The evaluation data are the same as in heath.25 and heath.26.
+
+**Fixes**
+
+Books:
+
+- Without memory for the table of win, draw and loss counts, the program ended and the unsaved book was lost. It now stops the command with an error and keeps the book in memory. A book that has lost its counts is not saved or exported until it is loaded again.
+- `book import` lost the current book when counting the positions read failed.
+- After `book load` failed, the book could not be saved under another name either.
+- `book feed-hash` could leave a pair of bounds that do not go together when a value disagreed with the one stored before.
+- `book extract all` could write games beyond a move that cannot be played, with a damaged book.
+
+Game files:
+
+- Saving games (a single game during play too), `base edaxify`, `base problem` and `base tofen` lost the existing file when the write failed midway. The file is now replaced only after everything is written.
+- Two programs saving to the same game file at the same time could mix their games. The one that starts later now gives up.
+- When the list of players of `.wtb` files (`WTHOR.JOU`) could not be read, or there was no memory to add a player, games could be saved with the names of other players. They are not saved now.
+- `base correct` and `base complete` cannot save a `.wtb` file without `WTHOR.JOU` next to it. They now say so before the long computation, not after it.
+- On Windows, a game file with the character 26 in the middle could be taken as read to its end. It is not replaced now, so that the games after it are not lost.
+
+GGS and time:
+
+- A board could not be read when its message was cut between `\r` and `\n`, or when a line ended with a space.
+- When the message of the next match came just before a search began, the search of the old match was not stopped. The message of a match of other players could stop a search.
+- When the next match began first, the previous one was not added to the book.
+- When a pondered move was played at the moment the time of a move was being extended, the two settings of the time could mix.
+
+**Compatibility**
+
+- The results of the search (moves, scores and node counts), the evaluation data and the book file format are the same as in heath.26.
+
+[Tests and measurements](docs/validation/newedax.en.md#v455-heath261)
 
 ---
 
