@@ -2042,7 +2042,7 @@ static int position_negamax(Position *position, Book *book)
 			const unsigned int cap = POSITION_COUNTS_IN_TABLE - 1;
 			if (!position_counts_in_table(position)) position_put_counts(position, (unsigned int) MIN(cap, stat.n_wins), (unsigned int) MIN(cap, stat.n_draws), (unsigned int) MIN(cap, stat.n_losses), (unsigned int) MIN(cap, stat.n_lines));
 			if (!book->failed) error("cannot allocate the table of counts\n");
-			book->failed = true;
+			book->failed = book->counts_lost = true;
 		} else if (old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
 			|| old_counts[2] != MIN(UINT_MAX, stat.n_losses) || old_counts[3] != MIN(UINT_MAX, stat.n_lines)) book->need_saving = true;
 		if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper) book->need_saving = true;
@@ -2363,7 +2363,7 @@ static void book_negamax_position(Position *root, Book *book)
 	}
 	if (failed) {
 		if (!book->failed) error("cannot allocate the table of counts\n");
-		book->failed = true;
+		book->failed = book->counts_lost = true;
 	}
 }
 
@@ -3720,7 +3720,7 @@ static bool book_try_init(Book *book)
 	for (i = 0; i < book->n; ++i) position_array_init(book->array + i);
 
 	book->n_nodes = 0;
-	book->failed = false;
+	book->failed = book->counts_lost = false;
 	book->epoch = 1;
 	book->file_format = 0;
 	book->todo_list.item = NULL;
@@ -4702,6 +4702,10 @@ void book_export(Book *book, const char *file)
 	char *tmp;
 	bool ok = false;
 
+	if (book->counts_lost) {
+		error("Cannot write %s: the numbers of won, drawn and lost games were lost for lack of memory. Load the book again.\n", file);
+		return;
+	}
 	f = book_text_create(file, &tmp);
 	if (f == NULL) {
 		error("cannot open file %s", file);
@@ -4804,6 +4808,10 @@ static bool book_save_to(Book *book, const char *file, const bool keep_replaced)
 	PositionArray *a;
 	Position *p;
 
+	if (book->counts_lost) {
+		error("Cannot save %s: the numbers of won, drawn and lost games were lost for lack of memory. Load the book again.\n", file);
+		return false;
+	}
 	if (keep_replaced && book_replaced_untracked) {
 		error("cannot save %s automatically: the previous book file could not be recorded\n", file);
 		return false;
@@ -6019,6 +6027,7 @@ static bool book_fix_unique_boards(Book *book, int *n_fix)
 			else if (in_table && !book_counts_put(book, &moved[j].board, counts)) {
 				PositionArray *const dest = book_array(book, &moved[j].board);
 				const unsigned int cap = POSITION_COUNTS_IN_TABLE - 1;
+				book->counts_lost = true;
 				position_put_counts(dest->positions + dest->n - 1, MIN(cap, counts[0]), MIN(cap, counts[1]), MIN(cap, counts[2]), MIN(cap, counts[3]));
 				oom = true;
 			}
@@ -9540,6 +9549,15 @@ typedef struct ExtractAll {
 	bool ok;
 } ExtractAll;
 
+static void extract_write_game(ExtractAll *x)
+{
+	Game game;
+
+	line_to_game(&x->init, &x->pv, &game);
+	if (!x->ok || !base_writer_add(x->writer, &game)) x->ok = false;
+	else if (++x->n_lines % 1000 == 0) bprint("extracting %lld games\r", x->n_lines);
+}
+
 /**
  * @brief Follow the moves of the book from a board, and write a game where a line ends.
  *
@@ -9566,7 +9584,15 @@ static void extract_all(ExtractAll *x, const Board *board)
 
 			foreach_move(move, movelist) {
 				Board next = *board;
+				// (a damaged link: a pass while a move can be played, or a move that flips nothing)
+				const bool illegal = move->x == PASS
+					? (can_move(board->player, board->opponent) || !can_move(board->opponent, board->player))
+					: (move->x > H8 || move->flipped == 0 || board_is_occupied(board, move->x));
 
+				if (illegal) {
+					extract_write_game(x);
+					continue;
+				}
 				if (!line_push(&x->pv, move->x)) { // a full line (the links of a damaged book may go round)
 					full = true;
 					break;
@@ -9578,13 +9604,7 @@ static void extract_all(ExtractAll *x, const Board *board)
 			if (!full) return;
 		}
 	}
-	{
-		Game game;
-
-		line_to_game(&x->init, &x->pv, &game);
-		if (!base_writer_add(x->writer, &game)) x->ok = false;
-		else if (++x->n_lines % 1000 == 0) bprint("extracting %lld games\r", x->n_lines);
-	}
+	extract_write_game(x);
 }
 
 /**

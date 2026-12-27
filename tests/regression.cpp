@@ -1,12 +1,38 @@
 #include "../src/util/cpp_headers.h"
+#include <errno.h>
 #include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <sys/utime.h>
+#else
+#include <utime.h>
+#endif
+// failures made on purpose: a write, a close, the read of WTHOR.JOU, a new name in the list of the players
+static int fail_write, fail_close, fail_jou, fail_player;
+static size_t test_fwrite(const void *p, size_t size, size_t n, FILE *f) {
+ if(fail_write) { fail_write = 0; return 0; }
+ return fwrite(p, size, n, f);
+}
+static FILE *fault_open(const char *path, const char *mode) {
+ if(fail_jou && !strcmp(path, "WTHOR.JOU") && !strcmp(mode, "rb")) { fail_jou = 0; errno = EACCES; return NULL; }
+ return fopen(path, mode);
+}
+static int fault_close(FILE *f) {
+ int rc = fclose(f);
+ if(fail_close) { fail_close = 0; return EOF; }
+ return rc;
+}
 // the list of the files that could not be read cannot grow
 static void *blocked_marks;
 static void *test_realloc(void *ptr, size_t size) {
  if(blocked_marks && ptr==blocked_marks) return NULL;
+ if(fail_player && size==40) { fail_player = 0; return NULL; } // (the list of the players: "?" and one name)
  return realloc(ptr,size);
 }
 #define realloc test_realloc
+#define fopen(path, mode) fault_open(path, mode)
+#define fclose(f) fault_close(f)
+#define fwrite(p, size, n, f) test_fwrite(p, size, n, f)
 #define BOOK_ANALYZE_TEST
 #define main edax_original_main
 #define BOOK_FEED_HASH_MOST 100000 /* (book feed-hash follows every line up to this number: a small book is large here) */
@@ -625,6 +651,11 @@ base_free(&b);remove(name[k]);}
   sprintf(text[0],"/os: update .7.0 s8r14 K?\n| 1: F5/0.00/1.00\n%s%s",who,grid);
   sprintf(text[1],"/os: join .7.0 s8r14 K?\n|0\n|move 0 --\n%s%s",who,grid);
   sprintf(text[2],"/os: join .7.0 s8r14 K?\n|2\n%s%s|  1: F5/0.00/1.00\n|  2: D6/0.00/1.00\n%s%s",who,grid,who,grid);
+  for(int k=0;k<3;++k){ /* blanks at the end of the line of the turn */
+   GGSEvent e;memset(&e,0,sizeof e);lock_init(&e);e.loop=true;e.time=real_clock()-60000;e.buffer=(char*)calloc(1,4096);strcpy(e.buffer,text[k]);strcpy(e.buffer+strlen(e.buffer)-1,"  \t\r\n");
+   Text x;text_init(&x);GGSBoard board;memset(&board,0,sizeof board);
+   if(!ggs_event_peek(&e,&x)||!ggs_board(&board,&x)){printf("GGSCUT %d not taken with blanks at its end\n",k);ok=0;}
+   text_free(&x);free(e.buffer);lock_free(&e);}
   for(int k=0;k<3;++k){
    const int size=(int)strlen(text[k]);int lines=0,early=0,lost=0;
    for(int cut=1;cut<size;++cut){
@@ -1136,6 +1167,11 @@ base_free(&b);remove(name[k]);}
     free(capture_end());
     if(mode==4){for(int di=0;di<12;++di){Board db={(unsigned long long)(di+1),0};book_counts_erase(&k,&db);}}
     const int bad_inv=check_invariants(&k);
+    {FILE *f;OPEN(f,"audit-countsoom-save.dat","wb");fputs("keep",f);fclose(f); /* not saved, nor exported: the file stays */
+     if(!k.counts_lost||book_save(&k,"audit-countsoom-save.dat")||book_save_to(&k,"audit-countsoom-save.dat",true))ok=0;
+     book_export(&k,"audit-countsoom-save.dat");
+     OPEN(f,"audit-countsoom-save.dat","rb");if(fgetc(f)!='k')ok=0;fclose(f);}
+    k.counts_lost=false; /* (the rest checks that the book in memory is still sound) */
     const bool saved=book_save(&k,"audit-countsoom-save.dat");
     Book check={};const bool reloaded=saved&&book_load(&check,"audit-countsoom-save.dat")&&check.n_nodes==k.n_nodes&&!check_invariants(&check);
     book_free(&check);remove("audit-countsoom-save.dat");
@@ -1158,7 +1194,7 @@ base_free(&b);remove(name[k]);}
     const bool saved=book_save(&k,"audit-countsoom-devsave.dat");
     remove("audit-countsoom-devsave.dat");remove("audit-countsoom-dev.dat.dev");
     printf("COUNTSOOM deviate: hit=%d failed=%d nodes=%u/%u bad_inv=%d saved=%d\n",hit,k.failed,k.n_nodes,before_nodes,bad_inv,saved);
-    if(!hit||!k.failed||k.n_nodes!=before_nodes||bad_inv||!saved)ok=0;
+    if(!hit||!k.failed||!k.counts_lost||k.n_nodes!=before_nodes||bad_inv||saved)ok=0;
     search_free(&s);k.search=NULL;}
    options.n_task=1;book_free(&k);}
   /* 4. book_fix_unique_boards: moving a non-unique position with counts in table preserves counts without allocating */
@@ -1231,6 +1267,105 @@ base_free(&b);remove(name[k]);}
  return 0;
 }
 
+/* games, WTHOR files and damaged books (the cases of the C version after nikque.38) */
+static int case_after_38(const char *t)
+{
+ if(!strcmp(t,"badpass")){
+  int line[]={F5,F4,C3,D6,PASS,D3};Board b;Book k={0};Base games;
+  board_init(&b);book_init(&k);board_next(&b,F5,&b);
+  for(int i=1;i<=5;i++){
+   Position p;position_init(&p);p.board=b;p.level=10;
+   if(i==5){p.leaf.move=D3;p.leaf.score=0;}
+   else {Link l={0,(unsigned char)line[i]};position_add_link(&p,&l);}
+   position_unique(&p);if(book_add(&k,&p)<=0)return 2;
+   if(line[i]==PASS)board_pass(&b);else board_next(&b,line[i],&b);
+  }
+  remove("audit-badpass.txt");base_init(&games);
+  int ok=book_extract_all(&k,"audit-badpass.txt")&&base_load(&games,"audit-badpass.txt")&&games.n_games==1;
+  for(int i=0;ok&&i<5;i++)ok=games.game[0].move[i]==(i<4?line[i]:NOMOVE);
+  base_free(&games);book_free(&k);remove("audit-badpass.txt");return ok?0:2;
+ }
+ if(!strcmp(t,"poswrite")){
+  Game g;Base b;int ok=1;FILE *f;game_init(&g);text_to_game("f5d6",&g);base_init(&b);base_append(&b,&g);
+  options.n_task=1;
+  for(int i=0;i<2;i++){
+   OPEN(f,"audit-position","wb");fputs("keep",f);fclose(f);
+   fail_close=1;if(i)base_to_FEN(&b,59,"audit-position");else base_to_problem(&b,59,"audit-position");
+   if(fail_close)ok=0;
+   OPEN(f,"audit-position","rb");if(fgetc(f)!='k')ok=0;fclose(f);remove("audit-position");
+  }
+  base_free(&b);return ok?0:2;
+ }
+ if(!strcmp(t,"jouread")||!strcmp(t,"playeroom")){
+  Base b;Game g;int ok;game_init(&g);text_to_game("f5d6",&g);strcpy(g.name[0],"alpha");strcpy(g.name[1],"beta");
+  base_init(&b);base_append(&b,&g);remove("WTHOR.JOU");remove("audit-j.wtb");
+  if(!strcmp(t,"jouread")){
+   if(!base_save(&b,"audit-j.wtb"))return 2;
+   fail_jou=1;ok=!base_save(&b,"audit-j.wtb")&&!fail_jou;
+   remove("WTHOR.JOU");if(base_replace(&b,"audit-j.wtb")||file_exists("WTHOR.JOU"))ok=0;
+  }else{
+   fail_player=1;ok=!base_save(&b,"audit-j.wtb")&&!fail_player&&!file_exists("audit-j.wtb")&&!file_exists("WTHOR.JOU");
+  }
+  base_free(&b);remove("WTHOR.JOU");remove("audit-j.wtb");return ok?0:2;
+ }
+ if(!strcmp(t,"canreplace")){ /* before a long computation: games of a .wtb file cannot be written back without WTHOR.JOU */
+  FILE *f;int ok;remove("WTHOR.JOU");ok=!base_can_replace("audit-c.wtb")&&base_can_replace("audit-c.ggf");
+  f=fopen("WTHOR.JOU","wb");if(!f)return 2;fclose(f);ok=ok&&base_can_replace("audit-c.wtb");
+  remove("WTHOR.JOU");return ok?0:2;
+ }
+ if(!strcmp(t,"sharedreplace")){ /* a file that another program has open for a moment is still put in its place */
+  FILE *f=fopen("audit-r.new","wb");if(!f)return 2;fputs("new",f);fclose(f);f=fopen("audit-r.txt","wb");if(!f)return 2;fputs("old",f);fclose(f);
+  f=fopen("audit-r.new","rb");if(!f)return 2;
+  std::thread other([&]{std::this_thread::sleep_for(std::chrono::milliseconds(200));fclose(f);});
+  const bool ok=file_replace("audit-r.new","audit-r.txt");other.join();
+  char s[8]="";if((f=fopen("audit-r.txt","rb"))!=NULL){if(!fgets(s,sizeof s,f))s[0]=0;fclose(f);}
+  remove("audit-r.txt");return ok&&!strcmp(s,"new")&&!file_exists("audit-r.new")?0:2;
+ }
+ if(!strcmp(t,"stalewriter")){ /* a temporary file left by a program that was stopped does not keep the games from being saved; one being written does */
+  Base b;Game g;FILE *f;int ok;game_init(&g);text_to_game("f5d6",&g);base_init(&b);base_append(&b,&g);remove("audit-stale.txt");
+  f=fopen("audit-stale.txt.writing","wb");if(!f)return 2;fputs("left",f);fclose(f);
+  ok=!base_save(&b,"audit-stale.txt")&&file_exists("audit-stale.txt.writing"); /* written just now: perhaps by another program */
+  {struct utimbuf u;u.actime=u.modtime=time(NULL)-3600;if(utime("audit-stale.txt.writing",&u)!=0)return 2;}
+  ok=ok&&base_save(&b,"audit-stale.txt")&&file_exists("audit-stale.txt")&&!file_exists("audit-stale.txt.writing");
+  BaseWriter *w=base_writer_open("audit-stale.txt");
+  if(!w||base_save(&b,"audit-stale.txt")||!file_exists("audit-stale.txt.writing"))ok=0;
+  if(w)base_writer_abort(w);
+  if(file_exists("audit-stale.txt.writing")||!base_save(&b,"audit-stale.txt"))ok=0;
+  base_free(&b);remove("audit-stale.txt");remove("audit-stale.txt.writing");return ok?0:2;
+ }
+ if(!strcmp(t,"edaxifykeep")){ /* base edaxify: a write that fails leaves both files as they were */
+  Base b;Game g;int ok=1;long n[2]={0,0};char *was[2]={NULL,NULL};const char *name[2]={"audit-e.wtb","WTHOR.JOU"};
+  game_init(&g);text_to_game("f5d6",&g);strcpy(g.name[0],"alpha");strcpy(g.name[1],"beta");base_init(&b);base_append(&b,&g);
+  remove(name[0]);remove(name[1]);if(!base_save(&b,name[0]))return 2;
+  for(int round=0;round<3;++round){
+   if(round){WthorBase w;if(!wthor_load(&w,name[0]))ok=0;if(round==1)fail_write=1; else fail_close=1;if(wthor_save(&w,name[0]))ok=0;wthor_free(&w);} /* (what edaxify does: the read, then the write) */
+   if(fail_write||fail_close){ok=0;fail_write=fail_close=0;}
+   for(int i=0;i<2;++i){
+    FILE *f;OPEN(f,name[i],"rb");fseek(f,0,SEEK_END);const long m=ftell(f);rewind(f);char *now=(char*)malloc(m+1);if(fread(now,1,m,f)!=(size_t)m)ok=0;fclose(f);
+    if(!round){n[i]=m;was[i]=now;}else{if(m!=n[i]||memcmp(now,was[i],m))ok=0;free(now);}
+   }
+   if(file_exists("audit-e.wtb.writing")||file_exists("WTHOR.JOU.writing"))ok=0;
+  }
+  wthor_edaxify(name[0]);
+  {Base c;base_init(&c);if(!base_load(&c,name[0])||c.n_games!=1)ok=0;base_free(&c);}
+  free(was[0]);free(was[1]);base_free(&b);remove(name[0]);remove(name[1]);return ok?0:2;
+ }
+ if(!strcmp(t,"samewriter")){
+  Base b;int ok=1;base_init(&b);
+  const char *names[]={"audit-s.txt","audit-s.wtb"};
+  for(int i=0;i<2;i++){
+   const char *name=names[i];remove(name);
+   BaseWriter *a=base_writer_open(name),*second=base_writer_open(name);
+   if(!a||second||base_replace(&b,name))ok=0;
+   base_writer_abort(second);
+   if(i && base_save(&b,"audit-other.wtb"))ok=0;
+   base_writer_abort(a);
+   if(!base_save(&b,name))ok=0;remove(name);
+  }
+  remove("audit-other.wtb");remove("WTHOR.JOU");base_free(&b);return ok?0:2;
+ }
+ return 1;
+}
 int main(int argc,char **argv){if(argc<2)return 1;setbuf(stdout,NULL);bit_init();edge_stability_init();const char *t=argv[1];
 #if !defined(hasSSE2) && (defined(USE_GAS_X86) || defined(USE_MSVC_X86))
  if(getenv("EDAX_NO_SSE2")){hasSSE2=false;puts("(EDAX_NO_SSE2: the code for processors without SSE2)");} /* x86 builds that choose SSE2 at run time */
@@ -1739,6 +1874,7 @@ Board pb=b;if(e.n_empties&1){pb.player=b.opponent;pb.opponent=b.player;}for(int 
 #else
    mkdir("audit-wthor",0777);
 #endif
+   wthor_header_set(&hd,0,1,1999);OPEN(f,"audit-wthor/WTHOR.JOU","wb");wthor_header_write(&hd,f);{char who[20]="?";fwrite(who,1,20,f);}fclose(f); /* (games without their players are not rewritten) */
    wthor_header_set(&hd,1,0,1999);hd.depth=22;OPEN(f,"audit-wthor/a.wtb","wb");wthor_header_write(&hd,f);game_init(&g);text_to_game("f5d6c3d3c4",&g);game_to_wthor(&g,&wg);wg.black=wg.white=0;fwrite(&wg,sizeof wg,1,f);fclose(f);
    base_init(&b);game_init(&g);text_to_game("f5f6",&g);base_append(&b,&g);r=base_save(&b,"audit-wthor/a.wtb");base_free(&b);
    OPEN(f,"audit-wthor/a.wtb","rb");wthor_header_read(&hd,f);n0=(long)fread(&w0,sizeof w0,1,f);fclose(f);
@@ -1801,6 +1937,6 @@ Board pb=b;if(e.n_empties&1){pb.player=b.opponent;pb.opponent=b.player;}for(int 
    printf("OPTIONS book-depth %d, book-format %d: depth shown %d time(s), form shown %d time(s), as set=%d\n",depth[i],form[j],nd,nf,good);
    ok=ok&&good;free(out);}
   options.book_depth=0;options.book_format=0;if(!ok)return 2;}
- else return case_of_26(t);
+ else {const int r=case_after_38(t);return r==1?case_of_26(t):r;}
  return 0;
 }

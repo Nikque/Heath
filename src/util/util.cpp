@@ -442,10 +442,17 @@ bool file_rename(const char *from, const char *to)
  */
 bool file_replace(const char *from, const char *to)
 {
-#if defined(LIB_BUILD) && defined(_WIN32)
-	return lib_move_file(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#elif defined(_WIN32)
-	return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#ifdef _WIN32
+	// (another program may have the new file open for a moment, to see its age: see base_temporary_create())
+	for (int i = 0; ; ++i) {
+#ifdef LIB_BUILD
+		if (lib_move_file(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+#else
+		if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+#endif
+		if (GetLastError() != ERROR_SHARING_VIOLATION || i == 20) return false;
+		Sleep(50);
+	}
 #else
 	return rename(from, to) == 0;
 #endif

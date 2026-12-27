@@ -1242,7 +1242,7 @@ static void test_extract(void)
 		copy_file("cut.wtb", "cut.copy");
 		CHECK(!book_extract_all(&b, "cut.wtb"), "extract: added to a cut file");
 		CHECK(same_bytes("cut.wtb", "cut.copy"), "extract: a cut file was changed");
-		f = fopen("cut.wtb.writing.wtb", "rb");
+		f = fopen("cut.wtb.writing", "rb");
 		CHECK(f == NULL, "extract: the file being written is left");
 		if (f) fclose(f);
 	}

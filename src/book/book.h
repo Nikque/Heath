@@ -50,6 +50,7 @@ typedef struct Book {
 	unsigned int n_nodes;       /**< position count (saved as a 32-bit unsigned count) */
 	bool need_saving;
 	bool failed;                 /**< a position could not be added (out of memory): learning stops */
+	bool counts_lost;            /**< the numbers of games were lost (no memory): not saved until it is loaded again or renewed */
 	unsigned char epoch; /**< current done/todo epoch (see book_clean) */
 	unsigned char file_format;   /**< form of the file the book was loaded from (1: Edax 4, 2: NEDXBOOK), 0 for a new book */
 	struct {
