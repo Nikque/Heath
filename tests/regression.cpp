@@ -12,6 +12,7 @@
 #include <io.h>
 #else
 #include <utime.h>
+#include <sys/stat.h>
 #endif
 // failures made on purpose: a write, a close, the read of WTHOR.JOU, a new name in the list of the players
 static int fail_write, fail_close, fail_jou, fail_player, fail_line;
@@ -27,10 +28,11 @@ static int test_error(FILE *f) {
  if(fail_flush_flag && flushed==f){flushed=NULL;fail_flush_flag=false;return 1;}
  return ferror(f);
 }
-static bool fail_game_replace;
+static bool fail_game_replace, held_players;
 #ifdef _WIN32
 static BOOL test_replace(const char *from,const char *to,DWORD flags){
  if(fail_game_replace&&!strcmp(to,"audit-j.wtb")){
+  held_players=GetFileAttributesA("WTHOR.JOU.writing")!=INVALID_FILE_ATTRIBUTES;
   fail_game_replace=false;SetLastError(ERROR_ACCESS_DENIED);return FALSE;
  }
  return MoveFileExA(from,to,flags);
@@ -67,6 +69,8 @@ static int test_lock(int fd,int flags) {
 #define flock(fd,flags) test_lock(fd,flags)
 static int test_replace(const char *from,const char *to){
  if(fail_game_replace&&!strcmp(to,"audit-j.wtb")){
+  struct stat st;
+  held_players=stat("WTHOR.JOU.writing",&st)==0;
   fail_game_replace=false;errno=EACCES;return -1;
  }
  return rename(from,to);
@@ -1481,16 +1485,64 @@ static int case_after_38(const char *t)
   }else{
    if(!capture_begin(2))return 2;
    fail_game_replace=true;bool saved=base_save(&b,"audit-j.wtb");char *msg=capture_end();
-   ok=!saved&&!fail_game_replace&&msg&&strstr(msg,"WTHOR.JOU")&&strstr(msg,"audit-j.wtb");
+   ok=!saved&&!fail_game_replace&&held_players&&msg&&strstr(msg,"WTHOR.JOU")&&strstr(msg,"audit-j.wtb");
    free(msg);
    if(!wthor_load(&now,"audit-j.wtb"))return 2;
    ok=ok&&now.n_games==1&&now.n_players>w.n_players;wthor_free(&now);
   }
   wthor_free(&w);base_free(&b);remove("audit-j.wtb");remove("WTHOR.JOU");return ok?0:2;
  }
+ if(!strcmp(t,"joufull")||!strcmp(t,"joutail")||!strcmp(t,"joumissing")||!strcmp(t,"wtbfail")){
+  Base b;Game g;game_init(&g);text_to_game("f5d6",&g);base_init(&b);base_append(&b,&g);
+  const char *name="audit-j.WTB",*jou="WTHOR.JOU";FILE *f;bool ok=false;
+  if(!base_save(&b,name))return 2;
+  if(!strcmp(t,"joumissing")){
+   remove(jou);ok=!base_save(&b,"audit-new.wtb")&&!file_exists(jou);
+   remove("audit-new.wtb");
+  }else if(!strcmp(t,"joutail")){
+   OPEN(f,jou,"ab");fputc(123,f);fclose(f);ok=!base_save(&b,name);
+   OPEN(f,jou,"rb");fseek(f,-1,SEEK_END);ok=ok&&getc(f)==123;fclose(f);
+  }else if(!strcmp(t,"wtbfail")){
+   WthorHeader h;wthor_header_set(&h,0,1,0);OPEN(f,"WTHOR.TRN","wb");wthor_header_write(&h,f);
+   char z[26]={};fwrite(z,1,26,f);fclose(f);OPEN(f,name,"wb");fclose(f);
+   WthorBase w;ok=!wthor_load(&w,name)&&!w.player&&!w.tournament&&!w.game;wthor_free(&w);remove("WTHOR.TRN");
+  }else{
+   const char *full="12345678901234567890";char buf[20];OPEN(f,jou,"rb+");fseek(f,16,SEEK_SET);fwrite(full,1,20,f);fclose(f);
+   ok=base_save(&b,name);OPEN(f,jou,"rb");fseek(f,16,SEEK_SET);ok=ok&&fread(buf,1,20,f)==20&&!memcmp(buf,full,20);fclose(f);
+  }
+  remove(name);remove(jou);base_free(&b);return ok?0:2;
+ }
+#ifndef _WIN32
+ if(!strcmp(t,"swapwriting")){
+  bool ok=true;
+  for(int table=0;table<2;++table)for(int commit=0;commit<2;++commit){
+   const char *name=table?"audit-s.wtb":"audit-s.txt";
+   const char *tmp=table?"WTHOR.JOU.writing":"audit-s.txt.writing";
+   BaseWriter *w=base_writer_open(name);if(!w||rename(tmp,"audit-moved"))return 2;
+   FILE *f;OPEN(f,tmp,"wb");fputs("keep",f);fclose(f);
+   if(commit){if(base_writer_close(w))ok=false;}else base_writer_abort(w);
+   if(file_exists(name)||(table&&file_exists("WTHOR.JOU")))ok=false;
+   char buf[5]={};OPEN(f,tmp,"rb");if(fread(buf,1,5,f)!=4||strcmp(buf,"keep"))ok=false;fclose(f);
+   remove(tmp);remove("audit-moved");remove(name);
+  }
+  return ok?0:2;
+ }
+#endif
+ if(!strcmp(t,"loadcut")){
+  init_engine(1);UI *ui=ui_new();Play *p=ui->play;play_init(p,&ui->book);play_new(p);play_move(p,D3);
+  const Board before=p->board;bool ok=true;
+  for(const auto &c:std::array<std::pair<const char*,const char*>,5>{{
+    {"audit-l.ggf","(;GM[othello]B[f5]W["},{"audit-l.sgf","(;GM[2]SZ[8];B[f5];W[z9])"},
+    {"audit-l.pgn","1. f5 d"},{"audit-l.txt","f5z9"},{"audit-l.pgn","1. f5 z9 *"}}}){
+   FILE *f;OPEN(f,c.first,"wb");fputs(c.second,f);fclose(f);
+   if(play_load(p,c.first)||p->n_game!=1||memcmp(&before,&p->board,sizeof before))ok=false;
+   remove(c.first);
+  }
+  return ok?0:2;
+ }
  if(!strcmp(t,"edxmove")){
   Game g;game_init(&g);text_to_game("f5d6",&g);
-  FILE *f;OPEN(f,"audit-illegal.edx","wb");game_write(&g,f);g.move[1]=A1;game_write(&g,f);fclose(f);
+  FILE *f;OPEN(f,"audit-illegal.edx","wb");game_write(&g,f);g.move[1]=A1;game_write(&g,f);g.move[1]=NOMOVE;g.move[2]=D6;game_write(&g,f);fclose(f);
   Base b;base_init(&b);bool ok=!base_load(&b,"audit-illegal.edx")&&b.n_games==1;
   base_free(&b);remove("audit-illegal.edx");return ok?0:2;
  }
@@ -1503,6 +1555,14 @@ static int case_after_38(const char *t)
  if(!strcmp(t,"badmoves")){ /* a game that is not legal is left out, the games after it are read; a game cut by the end of the file stops */
   static const struct {const char *ext,*text;int n;bool whole;} q[]={
    {"pgn","[Event \"1\"]\n1. f5 1-0\n[Event \"2\"]\n1. f5 1/2-1/2\n[Event \"3\"]\n1. f5 *",3,true},
+   {"pgn","1. d3 1-0 f5 d6 *",2,true},
+   {"pgn","1. d3 c3 1-0\nBlack wins\n[Event \"2\"]\n1. f5 d6 *",2,true},{"pgn","Saved by a program\n1. f5 d6 *",1,true},
+   {"pgn","1. f\n[Event \"2\"]\n1. f5 d6 *",1,false},
+   {"pgn","1. @f5 d6 * 1. P@f5 d6 *",2,true},
+   {"pgn","1. f5 @@ d6 *",1,true},
+   {"sgf","(;GM[2]SZ[8];B[f5];W[@@];W[d6])",1,true},
+   {"ggf","(;GM[othello]B[@@]B[f5]W[d6];)",1,true},
+   {"ggf","(;GM[othello]B[]B[f5]W[d6];)",1,true},
    {"pgn","1. f5 d6 1-0 1. d3 *\n1. c4 33-31\n",3,true},
    {"pgn","[Event \"1\"]\n1. f5 d6\n[Event \"2\"]\n1. d3 c3",2,true},
    {"pgn","[Event \"1\"]\n1. a1 *\n[Event \"2\"]\n1. f5 *\n",1,false},
@@ -1545,7 +1605,7 @@ static int case_after_38(const char *t)
    BaseWriter *w=base_writer_open("audit-e.wtb");if(!w){puts("BADRECORDS append refused");++failed;}base_writer_abort(w); // (the records are copied as they are)
    if(put("audit-e.wtb",-1,11))return 2;
    w=base_writer_open("audit-e.wtb");if(w){puts("BADRECORDS append after the games");++failed;}base_writer_abort(w);
-   WthorBase wb;if(wthor_load(&wb,"audit-e.wtb")){puts("BADRECORDS wthor_load");++failed;wthor_free(&wb);}
+   WthorBase wb;if(!wthor_load(&wb,"audit-e.wtb")||wb.n_games!=3000){puts("BADRECORDS wthor_load");++failed;}wthor_free(&wb);
    remove("audit-e.edx");remove("audit-e.wtb");remove("WTHOR.JOU");
   }
   options.n_task=1;return failed?2:0;
@@ -1554,11 +1614,13 @@ static int case_after_38(const char *t)
   Base b;Game g;game_init(&g);text_to_game("f5d6",&g);base_init(&b);base_append(&b,&g);
   const char *name="audit-extra.wtb";remove(name);if(!base_save(&b,name))return 2;base_free(&b);
   FILE *f;OPEN(f,name,"rb+");if(!strcmp(t,"wtbextra"))fseek(f,0,SEEK_END);else fseek(f,16+offsetof(WthorGame,x),SEEK_SET);
-  fputc(11,f);fclose(f);base_init(&b);bool ok=!base_load(&b,name);base_free(&b);
+  fputc(11,f);fclose(f);base_init(&b);bool ok=base_load(&b,name)==!strcmp(t,"wtbextra");
   const bool extra=!strcmp(t,"wtbextra"); // (a game that is not legal is copied as it is; what comes after the games would be lost)
   BaseWriter *w=base_writer_open(name);ok=ok&&(extra==!w);base_writer_abort(w);
-  WthorBase wb;const bool loaded=wthor_load(&wb,name);wthor_free(&wb);
-  remove(name);remove("WTHOR.JOU");return ok&&loaded==!extra?0:2;
+  WthorBase wb;const bool loaded=wthor_load(&wb,name);
+  if(extra)ok=ok&&b.n_games==1&&loaded&&wb.n_games==1&&!wthor_save(&wb,name)&&!base_replace(&b,name);
+  wthor_free(&wb);base_free(&b);
+  remove(name);remove("WTHOR.JOU");return ok&&loaded?0:2;
  }
  if(!strcmp(t,"jouextend")){
   Base b;Game g;game_init(&g);text_to_game("f5d6",&g);base_init(&b);base_append(&b,&g);

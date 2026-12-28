@@ -25,6 +25,8 @@
 #include <io.h>
 #include <fcntl.h>
 #else
+#include <dirent.h>
+#include <strings.h>
 #include <sys/file.h>
 #include <unistd.h>
 #endif
@@ -185,6 +187,38 @@ static void wthor_players_init(WthorBase *base)
 	}
 }
 
+// 選手番号を共有する棋譜が一つでもあれば、別の選手表を作らない。
+static bool wthor_no_games(const char *file)
+{
+	char path[FILENAME_MAX];
+#ifdef _WIN32
+	if (!wthor_companion_path(file, "*.wtb", path, sizeof path)) return false;
+	WIN32_FIND_DATAW data;
+	wchar_t pattern[FILENAME_MAX];
+#ifdef LIB_BUILD
+	if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, pattern, FILENAME_MAX))
+#endif
+	if (!MultiByteToWideChar(CP_ACP, 0, path, -1, pattern, FILENAME_MAX)) return false;
+	HANDLE h = FindFirstFileW(pattern, &data);
+	if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+	FindClose(h);
+	return false;
+#else
+	if (!wthor_companion_path(file, ".", path, sizeof path)) return false;
+	DIR *dir = opendir(path);
+	if (!dir) return false;
+	bool empty = false;
+	for (;;) {
+		errno = 0;
+		const dirent *entry = readdir(dir);
+		if (!entry) { empty = errno == 0; break; }
+		const size_t n = strlen(entry->d_name);
+		if (n >= 4 && strcasecmp(entry->d_name + n - 4, ".wtb") == 0) break;
+	}
+	return closedir(dir) == 0 && empty;
+#endif
+}
+
 /**
  * @brief Load wthor players.
  *
@@ -202,18 +236,15 @@ static void wthor_players_load(WthorBase *base, const char *file, const char *ne
 	if ((f = file_open(file, "rb")) == NULL) {
 		// a new list only when the games are new too: the games that are there hold the numbers of another list
 		if (new_games && errno == ENOENT) {
-			FILE *old = file_open(new_games, "rb");
-			if (old) fclose(old);
-			else if (errno == ENOENT) {
-				wthor_players_init(base);
-				return;
-			}
+			if (wthor_no_games(new_games)) wthor_players_init(base);
+			else warn("Cannot create %s: existing .wtb files may use another players' list\n", file);
+			return;
 		}
 		warn("Cannot open Wthor players' file %s\n", file);
 		return;
 	}
 
-	if (wthor_header_read(&header, f)) {;
+	if (wthor_header_read(&header, f)) {
 
 		base->n_players = header.n;
 
@@ -221,13 +252,15 @@ static void wthor_players_load(WthorBase *base, const char *file, const char *ne
 		if (base->player) {
 			for (i = 0; i < base->n_players; ++i) {
 				r += fread(base->player[i], 20, 1, f);
-				base->player[i][19] = '\0'; // (a name of 20 characters has no end)
 			}
 		} else {
 			warn("Cannot allocate Wthor players' array\n");
 		}
 
-		if (r != base->n_players) {
+		if (new_games && (getc(f) != EOF || ferror(f))) {
+			warn("Cannot rewrite %s: unexpected data after the players or read error\n", file);
+			base->n_players = 0;
+		} else if (r != base->n_players) {
 	        warn("Error while reading Wthor players' file %s %d/%d\n", file, r, base->n_players);
 			base->n_players = 0;
 		}
@@ -286,7 +319,7 @@ int wthor_player_get(WthorBase *base, const char *name)
 	assert(base->player != NULL && base->n_players > 0);
 
 	for (i = 0; i < base->n_players; ++i) {
-		if (strcmp(name, base->player[i]) == 0) return i;
+		if (strncmp(name, base->player[i], 20) == 0) return i;
 	}
 	
 	n = base->n_players + 1;
@@ -296,7 +329,6 @@ int wthor_player_get(WthorBase *base, const char *name)
 		base->n_players = n;
 		// (the whole field: up to v4.5.5-nikque.32 the bytes after the name went to WTHOR.JOU as they were in memory)
 		strncpy(base->player[i], name, 20); // used on purpose, as strncpy fills with '\0' the field name
-		base->player[i][19] = '\0'; // force null terminated string
 	} else {
 		warn("Cannot allocate Wthor players' array\n");
 		return -1;
@@ -397,6 +429,45 @@ void wthor_init(WthorBase *base)
 }
 
 /**
+ * @brief Free a wthor base.
+ *
+ * @param base Wthor game base.
+ */
+void wthor_free(WthorBase *base)
+{
+	free(base->player);
+	free(base->tournament);
+	free(base->game);
+	wthor_init(base);
+}
+
+static bool wthor_read_end(FILE *f, const char *file)
+{
+	if (getc(f) != EOF) warn("Ignoring data after the declared games in %s\n", file);
+	return !ferror(f);
+}
+
+// 書き戻しの直前に、錠を持った状態で保存先の記載局数と長さを照合する。
+static bool wthor_can_rewrite(const char *file)
+{
+	FILE *f = file_open(file, "rb");
+	if (!f) return errno == ENOENT;
+	WthorHeader h;
+	bool ok = wthor_header_read(&h, f) && h.n_games >= 0;
+	if (ok) {
+#ifdef _WIN32
+		ok = _filelengthi64(_fileno(f)) == 16 + (long long) h.n_games * sizeof(WthorGame);
+#else
+		struct stat st;
+		ok = fstat(fileno(f), &st) == 0 && st.st_size == 16 + (long long) h.n_games * sizeof(WthorGame);
+#endif
+	}
+	if (fclose(f) != 0) ok = false;
+	if (!ok) warn("Cannot rewrite %s: file size does not match the declared games\n", file);
+	return ok;
+}
+
+/**
  * @brief Load a wthor base.
  *
  * @param base Wthor game base.
@@ -421,43 +492,22 @@ bool wthor_load(WthorBase *base, const char *file)
 			base->game = (WthorGame*) malloc((base->n_games ? base->n_games : 1) * sizeof (WthorGame));
 			if (base->game) {
 				r = (fread(base->game, sizeof (WthorGame), base->n_games, f) == (unsigned) base->n_games);
-				if (r) r = getc(f) == EOF && !ferror(f); // (what comes after the games would be lost)
+				if (r) r = wthor_read_end(f, file);
 				if (!r) warn("Error while reading %s\n", file);
 			} else {
 				warn("Cannot allocate whor games\n");
 			}
-			// a file that could not be read completely holds no game (up to v4.5.5-nikque.15 the games that were
-			// not read were kept as they were in memory, and saved with the next games)
-			if (!r) {
-				free(base->game);
-				base->game = NULL;
-				base->n_games = base->header.n_games = 0; // (foreach_wthorgame goes through header.n_games)
-			}
 		}
-		fclose(f);
-	} else {
-		base->n_games = 0;
-		base->game = NULL;
-		warn("Cannot open file %s\n", file);
-	}
+		if (fclose(f) != 0) r = 0;
+	} else warn("Cannot open file %s\n", file);
 
+	if (!r) wthor_free(base);
 	return r != 0;
 }
 
-/**
- * @brief Free a wthor base.
- *
- * @param base Wthor game base.
- */
-void wthor_free(WthorBase *base)
-{
-	free(base->player);
-	free(base->tournament);
-	free(base->game);
-	wthor_init(base);
-}
-
 #ifdef _WIN32
+static bool base_same_file(int, const char *) { return true; }
+
 static HANDLE base_handle(const char *name, DWORD access, DWORD share, DWORD creation)
 {
 #ifdef LIB_BUILD
@@ -505,10 +555,10 @@ static bool base_lock(FILE *f)
 	return true;
 }
 
-static bool base_same_file(FILE *f, const char *name)
+static bool base_same_file(int fd, const char *name)
 {
 	struct stat a, b;
-	return fstat(fileno(f), &a) == 0 && stat(name, &b) == 0
+	return fstat(fd, &a) == 0 && lstat(name, &b) == 0
 		&& a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
@@ -527,15 +577,15 @@ static FILE *base_temporary_create(char *name, const char *mode, bool require_lo
 		struct stat a;
 		if (!base_lock(old)) unavailable = base_no_lock();
 		else if (fstat(fileno(old), &a) == 0 && difftime(time(NULL), a.st_mtime) > 60
-			&& base_same_file(old, name) && file_remove(name) == 0) f = file_open(name, mode);
+			&& base_same_file(fileno(old), name) && file_remove(name) == 0) f = file_open(name, mode);
 		fclose(old);
 	}
 	if (f) {
 		if (base_lock(f)) {
-			if (base_same_file(f, name)) return f;
+			if (base_same_file(fileno(f), name)) return f;
 		} else {
 			unavailable = base_no_lock();
-			if (base_same_file(f, name)) file_remove(name);
+			if (base_same_file(fileno(f), name)) file_remove(name);
 		}
 		fclose(f);
 	}
@@ -578,34 +628,50 @@ static bool base_replaceable(const char *file)
 #endif
 }
 
+static void base_discard(FILE *f, const char *tmp)
+{
+	if (!f) return;
+	if (base_same_file(fileno(f), tmp)) file_remove(tmp);
+	fclose(f);
+}
+
 static bool base_commit(FILE *f, const char *tmp, const char *file, bool ok,
 	FILE *players, const char *tmp_players, const char *path, WthorBase *base)
 {
-	BaseLock game_lock(f), player_lock(players);
-	if (game_lock.fd < 0 || (players && player_lock.fd < 0)) {
+	BaseLock game_lock(f);
+	if (game_lock.fd < 0) {
 		warn("Cannot keep the lock while saving %s\n", file);
-		file_remove(tmp);
-		fclose(f);
-		if (players) {
-			file_remove(tmp_players);
-			fclose(players);
-		}
+		base_discard(f, tmp);
+		base_discard(players, tmp_players);
 		return false;
 	}
 	if (ferror(f)) ok = false;
 	if (fclose(f) != 0) ok = false;
-	if (players) {
-		if (!wthor_players_save(base, tmp_players, players)) ok = false;
-		if (ok) ok = base_replaceable(file) && file_replace(tmp_players, path);
-		if (!ok) file_remove(tmp_players);
+	// 共通の .writing は棋譜の置き替えまで保持し、新しい選手表は別名で書く。
+	if (ok && players) {
+		char next[FILENAME_MAX + 16];
+		sprintf(next, "%s.new", tmp_players);
+		FILE *out = base_temporary_create(next, "wbx", true);
+		BaseLock table_lock(out);
+		if (table_lock.fd < 0) {
+			base_discard(out, next);
+			ok = false;
+		} else {
+			ok = wthor_players_save(base, next, out) && base_replaceable(file)
+				&& base_same_file(game_lock.fd, tmp) && base_same_file(fileno(players), tmp_players)
+				&& base_same_file(table_lock.fd, next) && file_replace(next, path);
+			if (!ok && base_same_file(table_lock.fd, next)) file_remove(next);
+		}
 	}
-	if (ok && !file_replace(tmp, file)) {
+	if (ok && ((players && !base_same_file(fileno(players), tmp_players))
+		|| !base_same_file(game_lock.fd, tmp) || !file_replace(tmp, file))) {
 		if (players) warn("%s was replaced, but the games in %s were not replaced\n", path, file);
 		ok = false;
 	}
+	base_discard(players, tmp_players);
 	if (!ok) {
 		warn("Cannot save the games to %s: it was not replaced\n", file);
-		file_remove(tmp);
+		if (base_same_file(game_lock.fd, tmp)) file_remove(tmp);
 	}
 	return ok;
 }
@@ -635,10 +701,10 @@ bool wthor_save(WthorBase *base, const char *file)
 	f = base_temporary_create(tmp_file, "wbx", true);
 	if (f == NULL) { warn("Cannot open file %s\n", tmp_file); return false; }
 	players = base_temporary_create(tmp_players, "wbx", true);
-	if (players == NULL) {
-		warn("Cannot open file %s\n", tmp_players);
-		file_remove(tmp_file);
-		fclose(f);
+	if (!players || !wthor_can_rewrite(file)) {
+		if (!players) warn("Cannot open file %s\n", tmp_players);
+		base_discard(players, tmp_players);
+		base_discard(f, tmp_file);
 		return false;
 	}
 	// the header, then every game (up to v4.5.5-nikque.15 the count of the writes, at most 2, was compared
@@ -659,7 +725,7 @@ bool wthor_save(WthorBase *base, const char *file)
 		ok = false;
 	}
 	for (int i = 0; ok && i < current.n_players && i < base->n_players; ++i)
-		if (strcmp(current.player[i], base->player[i]) != 0) ok = false;
+		if (strncmp(current.player[i], base->player[i], 20) != 0) ok = false;
 	ok = base_commit(f, tmp_file, file, ok, players, tmp_players, path,
 		current.n_players > base->n_players ? &current : base);
 	wthor_free(&current);
@@ -718,7 +784,7 @@ void wthor_print_game(WthorBase *base, int i, FILE *f)
 		const char *black = (base->player && 0 <= g->black && g->black < base->n_players) ? base->player[g->black] : "?";
 		const char *white = (base->player && 0 <= g->white && g->white < base->n_players) ? base->player[g->white] : "?";
 
-		fprintf(f, "Game #%d: %s: %4d - %s vs. %s: ",
+		fprintf(f, "Game #%d: %s: %4d - %.20s vs. %.20s: ",
 			i, tournament, base->header.game_year, black, white);
 
 		wthor_to_game(base->game + i, &game);
@@ -1093,9 +1159,9 @@ static int base_read_games(const char *file, bool (*take)(void*, const Game*), v
 	Game game;
 	FILE *f;
 	char ext[8];
-	int l, n_games = 0, r;
+	int l, n_games = 0, records = 0, r = GAME_IMPORT_NONE;
 	bool ok = true;
-	WthorHeader header;
+	WthorHeader header = {};
 
 	*complete = false;
 	l = strlen(file);
@@ -1121,10 +1187,13 @@ static int base_read_games(const char *file, bool (*take)(void*, const Game*), v
 
 	info("loading games...");
 	if (load == base_import_text || load == game_import_sgf_checked) game_skip_utf8_bom(f);
-	if (load == base_import_wthor && !wthor_header_read(&header, f)) ok = false;
+	if (load == base_import_wthor && (!wthor_header_read(&header, f) || header.n_games < 0)) ok = false;
 	// the last game of a file is read when the end of the file is reached (a text file without an end of line
 	// after its last game, a pgn file): up to v4.5.5-nikque.15 it was not added
-	while ((r = load(&game, f)) == GAME_IMPORT_READ || r == GAME_IMPORT_SKIPPED) {
+	while (load != base_import_wthor || records < header.n_games) {
+		r = load(&game, f);
+		if (r != GAME_IMPORT_READ && r != GAME_IMPORT_SKIPPED) break;
+		if (load == base_import_wthor) ++records;
 		if (ferror(f)) { ok = false; break; }
 		if (r == GAME_IMPORT_SKIPPED) {
 			// Collect subsequent valid games, but never replace a database read only in part.
@@ -1178,7 +1247,7 @@ static int base_read_games(const char *file, bool (*take)(void*, const Game*), v
 		if (!feof(f) || size % (long long) sizeof (Game) != 0) ok = false;
 	}
 	// ヘッダーに記録された局数と一致することを確かめる。
-	if (ok && load == base_import_wthor && n_games != header.n_games) ok = false;
+	if (ok && load == base_import_wthor) ok = n_games == header.n_games && wthor_read_end(f, file);
 	info("done (%d games loaded)\n", n_games);
 	if (!ok) warn("%s could not be read completely (%d games loaded)\n", file, n_games);
 
@@ -1378,14 +1447,8 @@ static bool base_writer_copy_wthor(BaseWriter *w, FILE *f)
 void base_writer_abort(BaseWriter *w)
 {
 	if (w == NULL) return;
-	if (w->f) {
-		file_remove(w->tmp_file);
-		fclose(w->f);
-	}
-	if (w->players) {
-		file_remove(w->tmp_players);
-		fclose(w->players);
-	}
+	base_discard(w->f, w->tmp_file);
+	base_discard(w->players, w->tmp_players);
 	wthor_free(&w->wthor);
 	free(w);
 }
@@ -1442,7 +1505,7 @@ static BaseWriter* base_writer_start(const char *file, const bool append)
 		}
 		sprintf(w->tmp_players, "%s.writing", w->players_file);
 		w->players = base_temporary_create(w->tmp_players, "wbx", true);
-		if (w->players) wthor_players_load(&w->wthor, w->players_file, file);
+		if (w->players && (append || wthor_can_rewrite(file))) wthor_players_load(&w->wthor, w->players_file, file);
 		if (!w->players || w->wthor.n_players <= 0 || w->wthor.player == NULL) {
 			warn("Cannot read the players of %s: it was not replaced\n", file);
 			base_writer_abort(w);

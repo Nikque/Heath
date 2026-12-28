@@ -727,6 +727,14 @@ int main(int argc, char **argv)
 	edax_init();
 	edax_load("libtest-game.txt");
 	edax_init();
+	CHECK_INT(edax_move("d3"), 1);
+	write_file("libtest-cut.ggf", "(;GM[othello]B[f5]W[");
+	edax_load("libtest-cut.ggf");
+	CHECK_STR(moves(), "D3");
+	write_file("libtest-bad.pgn", "1. f5 z9 *");
+	edax_load("libtest-bad.pgn");
+	CHECK_STR(moves(), "D3");
+	edax_init();
 	{
 		char forced[] = "F5F6";
 		edax_force(forced);

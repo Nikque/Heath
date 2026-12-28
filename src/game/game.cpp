@@ -580,7 +580,7 @@ static bool game_is_sound(Game *game)
 	if (bit_count(game->initial_board.player | game->initial_board.opponent) < 4) return false;
 	for (i = 0; i < 60; ++i) {
 		const int x = (unsigned char) game->move[i]; // (char is unsigned on arm: a negative move is above H8 here)
-		if (x != NOMOVE && x > H8) return false;
+		if (x != NOMOVE && (x > H8 || (i && game->move[i - 1] == NOMOVE))) return false;
 	}
 	return true;
 }
@@ -859,7 +859,7 @@ int game_import_ggf_checked(Game* game, FILE* f)
 			memcpy(game->name[WHITE], value, 31);
 			game->name[WHITE][31] = '\0';
 		} else if (i < 60 && (strcmp(tag, "B") == 0 || strcmp(tag, "W") == 0)) {
-			if (strncmp("pa", value, 2) == 0) continue;
+			if (!*value || !strncmp(value, "@@", 2) || !strncmp(value, "pa", 2)) continue;
 			game->move[i] = string_to_coordinate(value);
 			if (game->move[i] == NOMOVE) bad = true;
 			i++;
@@ -1204,7 +1204,7 @@ int game_import_sgf_checked(Game *game, FILE *f)
 			memcpy(game->name[WHITE], value, 31);
 			game->name[WHITE][31] = '\0';
 		} else if (i < 60 && (strcmp(tag,"B") == 0 || strcmp(tag, "W") == 0)) {
-			const int x = (value[0] == '\0' || string_is(value, "tt")) ? PASS : string_to_coordinate(value); // (B[] and B[tt] are passes in SGF)
+			const int x = (value[0] == '\0' || string_is(value, "@@") || string_is(value, "tt")) ? PASS : string_to_coordinate(value); // (B[] and B[tt] are passes in SGF)
 			if (i == 0 && player < 0 && setup) player = (tag[0] == 'B') ? BLACK : WHITE; // (no PL: the first move tells)
 			if (x == NOMOVE) bad = true;
 			if (x != PASS) { // (a pass, that game_save_sgf() writes as B[PA], is not a move of the game)
@@ -1338,11 +1338,19 @@ bool game_import_pgn_checked(Game *game, FILE *f)
 	return game_import_pgn_status(game, f) == GAME_IMPORT_READ;
 }
 
+/** @return true if the letter, read last, begins a square ("f5"): the words around the games are not moves. */
+static bool game_at_square(const int c, FILE *f)
+{
+	const int d = getc(f);
+	if (d != EOF) ungetc(d, f);
+	return tolower(c) >= 'a' && tolower(c) <= 'h' && d >= '1' && d <= '8';
+}
+
 int game_import_pgn_status(Game *game, FILE *f)
 {
 	int c, state, i, j, k, n = 0;
 	bool found = false, number_in_range = true, bad = false, cut = false, score_digit = false;
-	char move[5] = "--\0\0";
+	char move[6];
 	int score[2] = {0, 0};
 	char info_tag[257] = "", info_value[257] = ""; // 256 is the maximal info size according to PGN standard
 	int value[3];
@@ -1368,19 +1376,19 @@ int game_import_pgn_status(Game *game, FILE *f)
 	i = j = k = 0;
 	while(state != STATE_END_GAME) {
 		c = getc(f);
-		if (state == STATE_BEGIN_MOVE && (c == EOF || c == '{' || c == '*' || isspace(c))) {
+		if (state == STATE_BEGIN_MOVE && (c == EOF || c == '{' || c == '*' || c == '[' || isspace(c))) {
 			// a word without a square that is a pass, as game_export_pgn() writes it: no move of a game (the passes
 			// are implied). Up to v4.5.5-nikque.32 it was read with the number after it as one move: the rest of
 			// the game was lost, and often the game after it.
 			move[k] = '\0';
-			if (string_to_coordinate(move) == PASS) state = STATE_END_MOVE;
+			if (string_is(move, "@@") || string_to_coordinate(move) == PASS) state = STATE_END_MOVE;
 		}
 		if (state == STATE_BEGIN_SCORE && !isdigit(c)) {
 			if (!score_digit) { if (c == EOF) cut = true; else bad = true; }
 			state = STATE_END_SCORE;
 		}
-		// a game without any tag may follow the result: its first number is left for the next reading
-		if (state == STATE_END_SCORE && (isdigit(c) || c == '*')) {
+		// a game without any tag may follow the result: its first number, or its first move, is left for the next reading
+		if (state == STATE_END_SCORE && (isdigit(c) || c == '*' || (isalpha(c) && game_at_square(c, f)))) {
 			if (ungetc(c, f) == EOF) return GAME_IMPORT_INCOMPLETE;
 			break;
 		}
@@ -1400,9 +1408,12 @@ int game_import_pgn_status(Game *game, FILE *f)
 				state = STATE_BEGIN_INFO;
 				j = 0;
 				break;
+			case STATE_BEGIN_MOVE:
+				bad = true;
+				[[fallthrough]];
 			case STATE_END_MOVE:
 			case STATE_END_SCORE:
-				ungetc(c, f);
+				if (ungetc(c, f) == EOF) return GAME_IMPORT_INCOMPLETE;
 				state = STATE_END_GAME;
 				break;
 			default:
@@ -1471,7 +1482,9 @@ int game_import_pgn_status(Game *game, FILE *f)
 				state = STATE_END_MOVE;
 				move[k++] = c;
 				if (i < 60) {
-					game->move[i] = k == 2 ? string_to_coordinate(move) : NOMOVE;
+					move[k] = '\0';
+					const int prefix = move[0] == '@' ? 1 : (tolower(move[0]) == 'p' && move[1] == '@' ? 2 : 0);
+					game->move[i] = k == prefix + 2 ? string_to_coordinate(move + prefix) : NOMOVE;
 					if (game->move[i] == NOMOVE) bad = true;
 					i++;
 				} else if (i == 60) {
@@ -1564,6 +1577,13 @@ int game_import_pgn_status(Game *game, FILE *f)
 			}
 		}  else  if  (isalpha(c) || c == '@') {
 			switch(state) {
+			case STATE_START:
+			case STATE_END_INFO:
+				if (!game_at_square(c, f)) {
+					warn("unexpected %c", c);
+					break;
+				}
+				[[fallthrough]];
 			case STATE_END_MOVE_N:
 			case STATE_END_MOVE:
 				state = STATE_BEGIN_MOVE;
