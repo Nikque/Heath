@@ -31,13 +31,45 @@ enum {
 	PARSE_TRUNCATED = 4
 };
 
+/*
+ * What the parsers read: a file, or a text in the memory (GameText). The same warnings for both, unless the text is read quietly.
+ */
+static inline int game_getc(FILE *f) { return getc(f); }
+static inline int game_getc(GameText *t)
+{
+	if (t->p < t->end) return (unsigned char) *t->p++;
+	t->at_end = true;
+	return EOF;
+}
+static inline bool game_ungetc(const int c, FILE *f) { return ungetc(c, f) != EOF; }
+static inline bool game_ungetc(const int, GameText *t) { --t->p; return true; }
+struct GamePos { const char *p; fpos_t pos; bool ok; };
+static inline GamePos game_save_pos(GameText *t) { return {t->p, {}, true}; }
+static inline bool game_restore_pos(GameText *t, const GamePos &pos) { t->p = pos.p; return true; }
+static inline GamePos game_save_pos(FILE *f) { GamePos g = {NULL, {}, false}; g.ok = (fgetpos(f, &g.pos) == 0); return g; }
+static inline bool game_restore_pos(FILE *f, const GamePos &pos) { return pos.ok && fsetpos(f, &pos.pos) == 0; }
+static inline bool game_text_ended(FILE *f) { return feof(f) && !ferror(f); }
+static inline bool game_text_ended(GameText *t) { return t->at_end; }
+static inline bool game_can_warn(FILE*) { return true; }
+static inline bool game_can_warn(GameText *t) { t->warned = true; return !t->quiet; }
+#define game_warn(f, ...) do { if (game_can_warn(f)) warn(__VA_ARGS__); } while (0)
+
+/** @brief Set a name: at most 31 characters, and zeros after them (game_write() writes the whole structure). */
+static void game_set_name(char *name, const char *value)
+{
+	int i;
+
+	for (i = 0; i < 31 && value[i]; ++i) name[i] = value[i];
+	memset(name + i, 0, 32 - i);
+}
+
 /**
  * @brief Hash of the moves of a game: the moves up to the first NOMOVE, from the first one.
  *
  * @param game Game.
  * @return The hash.
  */
-static unsigned long long game_moves_hash(const Game *game)
+unsigned long long game_moves_hash(const Game *game)
 {
 	unsigned long long hash = 0ULL;
 	int i;
@@ -205,6 +237,52 @@ bool wthor_equals(const WthorGame *game_1, const WthorGame *game_2)
 	}
 }
 
+/** @brief Parse a board string like board_set(), without printing warnings directly. */
+static int game_board_read(Board *board, const char *s)
+{
+	int i;
+	unsigned long long b = 1;
+
+	board->player = board->opponent = 0;
+	for (i = A1; (i <= H8) && (*s != '\0'); ++s) {
+		switch (tolower((unsigned char) *s)) {
+		case 'b':
+		case 'x':
+		case '*':
+			board->player |= b;
+			break;
+		case 'o':
+		case 'w':
+			board->opponent |= b;
+			break;
+		case '-':
+		case '.':
+			break;
+		default:
+			continue;
+		}
+		++i;
+		b <<= 1;
+	}
+	board_check(board);
+
+	for (; *s != '\0'; ++s) {
+		switch (tolower((unsigned char) *s)) {
+		case 'b':
+		case 'x':
+		case '*':
+			return BLACK;
+		case 'o':
+		case 'w':
+			board_swap_players(board);
+			return WHITE;
+		default:
+			break;
+		}
+	}
+	return EMPTY;
+}
+
 /**
  * @brief Set the initial board of a game read from a file (GGF "BO", PGN "FEN").
  *
@@ -213,18 +291,19 @@ bool wthor_equals(const WthorGame *game_1, const WthorGame *game_2)
  *
  * @param game Game.
  * @param s Board text.
- * @param set board_set() or board_from_FEN().
+ * @param read game_board_read() or board_from_FEN().
  */
-static void game_set_initial_board(Game *game, const char *s, int (*set)(Board*, const char*))
+template <class In> static void game_set_initial_board(Game *game, const char *s, int (*read)(Board*, const char*), In *f)
 {
 	Board board;
-	const int player = set(&board, s);
+	const int player = read(&board, s);
 
+	if (player == EMPTY && read == game_board_read) game_warn(f, "board_set: bad string input\n");
 	if ((player == BLACK || player == WHITE) && board_is_usable(&board)) {
 		game->initial_board = board;
 		game->player = player;
 	} else {
-		warn("unusable initial board: %s\n", s);
+		game_warn(f, "unusable initial board: %s\n", s);
 	}
 }
 
@@ -362,12 +441,41 @@ int game_score(const Game *game)
 	else return -score;
 }
 
+enum { TEXT_GAME_BAD = 0, TEXT_GAME_OK = 1, TEXT_GAME_TRAILING = 2 };
+
+static bool ascii_is_alnum(const unsigned char c)
+{
+	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+/** @return true if s (non-space text after at least one move) looks like an unplayable or bad move rather than trailing text. */
+static bool text_remainder_is_move(const char *line, const char *s)
+{
+	if (s == line && (ascii_is_alnum((unsigned char) *s) || *s == '@')) return true;
+	const int x = string_to_coordinate(s);
+	if (x >= A1 && x <= H8) return true;
+	if (x == PASS) {
+		const char *t = s;
+		if (tolower((unsigned char) t[0]) == 'p' && t[1] == '@') t += 2;
+		else if (t[0] == '@') ++t;
+		if (t[0] == '@' && t[1] == '@') return true;
+		if (t[2] == '\0' || isspace((unsigned char) t[2]) || string_to_coordinate(t + 2) != NOMOVE) return true;
+		if (tolower((unsigned char) t[0]) == 'p' && tolower((unsigned char) t[1]) == 'a'
+		 && tolower((unsigned char) t[2]) == 's' && tolower((unsigned char) t[3]) == 's'
+		 && (t[4] == '\0' || isspace((unsigned char) t[4]))) return true;
+	}
+	if (((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'))
+	 && (s[1] >= '0' && s[1] <= '9') && isspace((unsigned char) s[2])
+	 && string_to_coordinate(parse_skip_spaces(s + 2)) != NOMOVE) return true;
+	return false;
+}
+
 /**
  * @brief Convert a text (ascii) game to a Game 
  * @param line A move sequence in ascii.
  * @param game The output game.
  */
-static bool text_to_game_checked(const char *line, Game *game)
+template <class In> static int text_to_game_parse(const char *line, Game *game, In *f)
 {
 	int i;
 	Board board;
@@ -376,13 +484,13 @@ static bool text_to_game_checked(const char *line, Game *game)
 
 	const char *separator = strchr(line, ';');
 	game_init(game);
-	if (separator) {
+	if (separator && separator - line == 66) {
 		char initial[67];
-		if (separator - line != 66) return false;
 		memcpy(initial, line, 66);
 		initial[66] = '\0';
-		game->player = board_set(&game->initial_board, initial);
-		if (game->player == EMPTY || !board_is_usable(&game->initial_board)) return false;
+		game->player = game_board_read(&game->initial_board, initial);
+		if (game->player == EMPTY) game_warn(f, "board_set: bad string input\n");
+		if (game->player == EMPTY || !board_is_usable(&game->initial_board)) return TEXT_GAME_BAD;
 		line = separator + 1;
 	}
 	board = game->initial_board;
@@ -391,8 +499,9 @@ static bool text_to_game_checked(const char *line, Game *game)
 		if (s == line && move.x == NOMOVE) {
 			// (the moves read so far are kept, as before; a line cut short used to be taken without a word)
 			s = parse_skip_spaces(line);
-			if (*s) warn("game text: \"%.12s\" is not a move that can be played here: the rest of the line is not read\n", s);
-			return *s == '\0';
+			if (!*s) return TEXT_GAME_OK;
+			game_warn(f, "game text: \"%.12s\" is not a move that can be played here: the rest of the line is not read\n", s);
+			return (i > 0 && !text_remainder_is_move(line, s)) ? TEXT_GAME_TRAILING : TEXT_GAME_BAD;
 		}
 		if (move.x != PASS) {
 			game->hash = crc32c_u8(game->hash, move.x);
@@ -401,12 +510,20 @@ static bool text_to_game_checked(const char *line, Game *game)
 		board_update(&board, &move);
 		line = s;
 	}
-	return *parse_skip_spaces(line) == '\0';
+	s = parse_skip_spaces(line);
+	if (!*s) return TEXT_GAME_OK;
+	game_warn(f, "game text: \"%.12s\" is not a move that can be played here: the rest of the line is not read\n", s);
+	return (i > 0 && !text_remainder_is_move(line, s)) ? TEXT_GAME_TRAILING : TEXT_GAME_BAD;
+}
+
+template <class In> static bool text_to_game_checked(const char *line, Game *game, In *f)
+{
+	return text_to_game_parse(line, game, f) == TEXT_GAME_OK;
 }
 
 void text_to_game(const char *line, Game *game)
 {
-	text_to_game_checked(line, game);
+	text_to_game_checked(line, game, (FILE*) NULL);
 }
 
 /**
@@ -602,6 +719,15 @@ bool game_read_checked(Game *game, FILE *f)
 	return false;
 }
 
+/** @brief The same (game_read_checked), from the bytes of the game in the memory. */
+bool game_import_edx_from(Game *game, const char *data)
+{
+	memcpy((void*) game, data, sizeof (Game));
+	if (!game_is_sound(game)) return false;
+	game->hash = game_moves_hash(game);
+	return true;
+}
+
 /**
  * @brief Write a game to a binary file 
  *
@@ -624,6 +750,22 @@ void game_write(const Game *game, FILE *f)
 	fwrite(&clean, sizeof (Game), 1, f);
 }
 
+static bool game_text_at_start(FILE *f) { return ftell(f) == 0; }
+static bool game_text_at_start(GameText *t) { return t->p == t->start; }
+static void game_text_restart(FILE *f) { fseek(f, 0, SEEK_SET); }
+static void game_text_restart(GameText *t) { t->p = t->start; }
+
+template <class In> static void game_skip_utf8_bom_in(In *f)
+{
+	if (!game_text_at_start(f)) return;
+	const int first = game_getc(f);
+	if (first != 0xef) {
+		if (first != EOF) game_ungetc(first, f);
+		return;
+	}
+	if (game_getc(f) != 0xbb || game_getc(f) != 0xbf) game_text_restart(f);
+}
+
 /**
  * @brief Skip the mark that some editors write at the beginning of a text file in UTF-8.
  *
@@ -634,13 +776,7 @@ void game_write(const Game *game, FILE *f)
  */
 void game_skip_utf8_bom(FILE *f)
 {
-	if (ftell(f) != 0) return;
-	const int first = fgetc(f);
-	if (first != 0xef) {
-		if (first != EOF) ungetc(first, f);
-		return;
-	}
-	if (fgetc(f) != 0xbb || fgetc(f) != 0xbf) fseek(f, 0, SEEK_SET);
+	game_skip_utf8_bom_in(f);
 }
 
 /**
@@ -670,17 +806,63 @@ bool game_import_text_checked(Game *game, FILE *f)
 	return game_import_text_status(game, f) == GAME_IMPORT_READ;
 }
 
-int game_import_text_status(Game *game, FILE *f)
+static int game_import_text_read(Game *game, FILE *f, const bool allow_trailing)
 {
-	char *line = string_read_line(f);
+	bool complete = true;
+	char *line = string_read_line(f, &complete);
 	if (!line) {
 		game_init(game);
-		return ferror(f) ? GAME_IMPORT_INCOMPLETE : GAME_IMPORT_NONE;
+		return (!complete || ferror(f)) ? GAME_IMPORT_INCOMPLETE : GAME_IMPORT_NONE;
 	}
-	const bool valid = text_to_game_checked(line, game);
+	const int status = text_to_game_parse(line, game, f);
 	free(line);
 	if (ferror(f)) return GAME_IMPORT_INCOMPLETE;
-	if (!valid) warn("invalid game in text file\n");
+	if (status == TEXT_GAME_OK || (allow_trailing && status == TEXT_GAME_TRAILING)) return GAME_IMPORT_READ;
+	warn("invalid game in text file\n");
+	return GAME_IMPORT_SKIPPED;
+}
+
+int game_import_text_status(Game *game, FILE *f)
+{
+	return game_import_text_read(game, f, false);
+}
+
+int game_import_text_open(Game *game, FILE *f)
+{
+	return game_import_text_read(game, f, true);
+}
+
+/** @brief The same (game_import_text_status), from a text in the memory. */
+int game_import_text_from(Game *game, GameText *t)
+{
+	char room[512], *line = room;
+
+	game_skip_utf8_bom_in(t);
+	if (t->p == t->end) {
+		t->at_end = true;
+		game_init(game);
+		return GAME_IMPORT_NONE;
+	}
+	const char *end = (const char*) memchr(t->p, '\n', t->end - t->p);
+	const size_t n = (end ? end : t->end) - t->p;
+	if (n >= sizeof room) {
+		line = n < SIZE_MAX ? (char*) malloc(n + 1) : NULL;
+		if (line == NULL) {
+			game_warn(t, "Cannot allocate the memory to read the games\n");
+			game_init(game);
+			return GAME_IMPORT_INCOMPLETE;
+		}
+	}
+	memcpy(line, t->p, n);
+	line[n] = '\0';
+	if (end) t->p = end + 1;
+	else {
+		t->p = t->end;
+		t->at_end = true;
+	}
+	const bool valid = text_to_game_checked(line, game, t);
+	if (line != room) free(line);
+	if (!valid) game_warn(t, "invalid game in text file\n");
 	return valid ? GAME_IMPORT_READ : GAME_IMPORT_SKIPPED;
 }
 
@@ -752,7 +934,7 @@ void game_import_oko(Game *game, FILE *f)
  * @param tag The tag field.
  * @param value The value field.
  */
-static int game_parse_ggf(FILE *f, char *tag, char *value)
+template <class In> static int game_parse_ggf(In *f, char *tag, char *value)
 {
 	int i, c='\0';
 
@@ -760,7 +942,7 @@ static int game_parse_ggf(FILE *f, char *tag, char *value)
 	value[0] = '\0';
 
 	for (i = 0; i < 3; i++) {
-		c=fgetc(f);
+		c=game_getc(f);
 		if (c==EOF) return PARSE_END_OF_FILE;
 		else  if (c==' ' || c=='\n' || c=='\r' || c=='\t') {
 			i--;
@@ -770,7 +952,7 @@ static int game_parse_ggf(FILE *f, char *tag, char *value)
 		else if ('A' <= c && c <= 'Z') tag[i] = (char)c;
 		else if (i == 0 && (c == '(' || c == ';')) {
  			tag[0] = (char)c;
- 			c = fgetc(f);
+ 			c = game_getc(f);
 			if (c == EOF || (tag[0] == '(' && c != ';')) return PARSE_TRUNCATED;
 			if ((tag[0] == '(' && c == ';') || (tag[0] == ';' && c == ')')) {
 				tag[1] = (char)c;
@@ -783,7 +965,7 @@ static int game_parse_ggf(FILE *f, char *tag, char *value)
 	tag[i] = '\0';
 
 	for (i = 0; i < 999; i++) {
-		c = fgetc(f);
+		c = game_getc(f);
 		if (c == EOF) return PARSE_END_OF_FILE;
 		if (c == ']') break;
 		value[i] = tolower(c);
@@ -792,7 +974,7 @@ static int game_parse_ggf(FILE *f, char *tag, char *value)
 
 	if (i == 999) {
 		for (i = 0; ; i++) {
-			c = fgetc(f);
+			c = game_getc(f);
 			if (c == EOF) return PARSE_END_OF_FILE;
 			if (c == ']') break;
 		}
@@ -820,7 +1002,7 @@ void game_import_ggf(Game* game, FILE* f)
  * @param f The file stream.
  * @return GAME_IMPORT_READ, GAME_IMPORT_NONE (no game left) or GAME_IMPORT_INCOMPLETE.
  */
-int game_import_ggf_checked(Game* game, FILE* f)
+template <class In> static int game_read_ggf(Game *game, In *f)
 {
 	bool bad = false;
 	char tag[4], value[1000];
@@ -834,7 +1016,7 @@ int game_import_ggf_checked(Game* game, FILE* f)
 	while ((r = game_parse_ggf(f, tag, value)) == PARSE_OK) {
 		if (strcmp(tag,";)")==0) {
 			if (!game_check(game) || bad) {
-				warn("error while importing a GGF game\n");
+				game_warn(f, "error while importing a GGF game\n");
 				game->hash = game_moves_hash(game);
 				return GAME_IMPORT_SKIPPED; // (the games after it are read)
 			}
@@ -844,10 +1026,9 @@ int game_import_ggf_checked(Game* game, FILE* f)
 		if (strcmp(tag,"GM") == 0 && strcmp(value, "othello") != 0) break;
 		if (strcmp(tag, "BO") == 0) {
 			if (value[0] != '8') break;
-			game_set_initial_board(game, value + 2, board_set);
+			game_set_initial_board(game, value + 2, game_board_read, f);
 		} else if (strcmp(tag, "PB") == 0) {
-			memcpy(game->name[BLACK], value, 31);
-			game->name[BLACK][31] = '\0';
+			game_set_name(game->name[BLACK], value);
 		} else if (strcmp(tag, "DT") == 0) {
 			int v[6];
 			// the whole date and time, in range; else the game has no date
@@ -856,8 +1037,7 @@ int game_import_ggf_checked(Game* game, FILE* f)
 				game->date.hour = v[3]; game->date.minute = v[4]; game->date.second = v[5];
 			}
 		} else if (strcmp(tag, "PW") == 0) {
-			memcpy(game->name[WHITE], value, 31);
-			game->name[WHITE][31] = '\0';
+			game_set_name(game->name[WHITE], value);
 		} else if (i < 60 && (strcmp(tag, "B") == 0 || strcmp(tag, "W") == 0)) {
 			if (!*value || !strncmp(value, "@@", 2) || !strncmp(value, "pa", 2)) continue;
 			game->move[i] = string_to_coordinate(value);
@@ -867,12 +1047,15 @@ int game_import_ggf_checked(Game* game, FILE* f)
 	}
 	while (r != PARSE_END_OF_FILE && strcmp(tag, ";)") != 0) r = game_parse_ggf(f, tag, value);
 	if (r == PARSE_END_OF_FILE) {
-		warn("a GGF game is cut by the end of the file\n");
+		game_warn(f, "a GGF game is cut by the end of the file\n");
 		return GAME_IMPORT_INCOMPLETE;
 	}
 	game->hash = game_moves_hash(game);
 	return GAME_IMPORT_READ;
 }
+
+int game_import_ggf_checked(Game *game, FILE *f) { return game_read_ggf(game, f); }
+int game_import_ggf_from(Game *game, GameText *t) { return game_read_ggf(game, t); }
 
 /**
  * @brief Parse a Tag/value ggf pair from a string.
@@ -1051,7 +1234,7 @@ void game_export_ggf(const Game *game, FILE *f)
  * @param tag The tag field.
  * @param value The value field.
  */
-static int game_parse_sgf(FILE *f, char *tag, char *value)
+template <class In> static int game_parse_sgf(In *f, char *tag, char *value)
 {
 	int i, c = '\0';
 
@@ -1059,7 +1242,7 @@ static int game_parse_sgf(FILE *f, char *tag, char *value)
 	value[0] = '\0';
 
 	for (i = 0; i < 3; i++) {
-		c = fgetc(f);
+		c = game_getc(f);
 		if (c == EOF) return 0;
 		 else  if (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == ';') {
 			i--;
@@ -1079,11 +1262,11 @@ static int game_parse_sgf(FILE *f, char *tag, char *value)
 	tag[i] = '\0';
 
 	for (i = 0; i < 999; i++) {
-		c = fgetc(f);
+		c = game_getc(f);
 		if (c == EOF) return 0;
 		if (c == ']') break;
 		if (c == '\\') {
-			c = fgetc(f);
+			c = game_getc(f);
 			if (c == EOF) return 0;
 		}
 		value[i] = (char)c;
@@ -1091,10 +1274,10 @@ static int game_parse_sgf(FILE *f, char *tag, char *value)
 	value[i] = '\0';
 	if (i == 999) {
 		for (i = 0; ; i++) {
-			c = fgetc(f);
+			c = game_getc(f);
 			if (c == EOF) return 0;
 			if (c == '\\') {
-				c = fgetc(f);
+				c = game_getc(f);
 				if (c == EOF) return 0;
 			}
 			if (c == ']') break;
@@ -1124,7 +1307,7 @@ void game_import_sgf(Game *game, FILE *f)
  * @param white Squares of the white discs.
  * @param player Player to move.
  */
-static void game_set_sgf_setup(Game *game, const unsigned long long black, const unsigned long long white, const int player)
+template <class In> static void game_set_sgf_setup(Game *game, const unsigned long long black, const unsigned long long white, const int player, In *f)
 {
 	Board board;
 
@@ -1134,7 +1317,7 @@ static void game_set_sgf_setup(Game *game, const unsigned long long black, const
 		game->initial_board = board;
 		game->player = player;
 	} else {
-		warn("unusable initial board in a SGF game\n");
+		game_warn(f, "unusable initial board in a SGF game\n");
 	}
 }
 
@@ -1149,7 +1332,7 @@ static void game_set_sgf_setup(Game *game, const unsigned long long black, const
  * @param f The file stream.
  * @return GAME_IMPORT_READ, GAME_IMPORT_NONE (no game left) or GAME_IMPORT_INCOMPLETE.
  */
-int game_import_sgf_checked(Game *game, FILE *f)
+template <class In> static int game_read_sgf(Game *game, In *f)
 {
 	bool bad = false;
 	char tag[4], value[1000], property[4] = "";
@@ -1159,9 +1342,10 @@ int game_import_sgf_checked(Game *game, FILE *f)
 	int player = -1;
 	bool setup = false;
 
+	game_skip_utf8_bom_in(f);
 	game_parse_sgf(f, tag, value);
 	game_init(game);
-	if (strcmp(tag, "(") != 0) return feof(f) && !ferror(f) ? GAME_IMPORT_NONE : GAME_IMPORT_INCOMPLETE;
+	if (strcmp(tag, "(") != 0) return game_text_ended(f) ? GAME_IMPORT_NONE : GAME_IMPORT_INCOMPLETE;
 
 	while (game_parse_sgf(f, tag, value)) {
 		if (strcmp(tag, "(") == 0) { ++level; continue; }
@@ -1173,10 +1357,10 @@ int game_import_sgf_checked(Game *game, FILE *f)
 					black = (game->player == BLACK) ? game->initial_board.player : game->initial_board.opponent;
 					white = (game->player == BLACK) ? game->initial_board.opponent : game->initial_board.player;
 				}
-				game_set_sgf_setup(game, black, white, player >= 0 ? player : BLACK);
+				game_set_sgf_setup(game, black, white, player >= 0 ? player : BLACK, f);
 			}
 			if (!game_check(game) || bad) {
-				warn("error while importing a SGF game\n");
+				game_warn(f, "error while importing a SGF game\n");
 				game->hash = game_moves_hash(game);
 				return GAME_IMPORT_SKIPPED;
 			}
@@ -1198,11 +1382,9 @@ int game_import_sgf_checked(Game *game, FILE *f)
 			if (toupper((unsigned char) value[0]) == 'B') player = BLACK;
 			else if (toupper((unsigned char) value[0]) == 'W') player = WHITE;
 		} else if (strcmp(tag, "PB") == 0) {
-			memcpy(game->name[BLACK], value, 31);
-			game->name[BLACK][31] = '\0';
+			game_set_name(game->name[BLACK], value);
 		} else if (strcmp(tag, "PW") == 0) {
-			memcpy(game->name[WHITE], value, 31);
-			game->name[WHITE][31] = '\0';
+			game_set_name(game->name[WHITE], value);
 		} else if (i < 60 && (strcmp(tag,"B") == 0 || strcmp(tag, "W") == 0)) {
 			const int x = (value[0] == '\0' || string_is(value, "@@") || string_is(value, "tt")) ? PASS : string_to_coordinate(value); // (B[] and B[tt] are passes in SGF)
 			if (i == 0 && player < 0 && setup) player = (tag[0] == 'B') ? BLACK : WHITE; // (no PL: the first move tells)
@@ -1218,12 +1400,15 @@ int game_import_sgf_checked(Game *game, FILE *f)
 		if (strcmp(tag,")") == 0) level--;
 	}
 	if (level > 0) {
-		warn("a SGF game is cut by the end of the file\n");
+		game_warn(f, "a SGF game is cut by the end of the file\n");
 		return GAME_IMPORT_INCOMPLETE;
 	}
 	game->hash = game_moves_hash(game);
 	return GAME_IMPORT_READ;
 }
+
+int game_import_sgf_checked(Game *game, FILE *f) { return game_read_sgf(game, f); }
+int game_import_sgf_from(Game *game, GameText *t) { return game_read_sgf(game, t); }
 
 /**
  * @brief Write a game to the Generic Game Format (ggf) file.
@@ -1339,14 +1524,47 @@ bool game_import_pgn_checked(Game *game, FILE *f)
 }
 
 /** @return true if the letter, read last, begins a square ("f5"): the words around the games are not moves. */
-static bool game_at_square(const int c, FILE *f)
+static bool game_at_square(const int c, GameText *t, const bool)
 {
-	const int d = getc(f);
-	if (d != EOF) ungetc(d, f);
-	return tolower(c) >= 'a' && tolower(c) <= 'h' && d >= '1' && d <= '8';
+	const char *const p = t->p;
+	int x = tolower((unsigned char) c), d;
+
+	if ((x < 'a' || x > 'h') && x != '@' && x != 'p') return false;
+	if (x == 'p') x = game_getc(t) == '@' ? '@' : EOF;
+	if (x == '@') {
+		const int n = game_getc(t);
+		x = n == EOF ? EOF : tolower((unsigned char) n);
+	}
+	d = game_getc(t);
+	t->p = p;
+	return x >= 'a' && x <= 'h' && d >= '1' && d <= '8';
 }
 
-int game_import_pgn_status(Game *game, FILE *f)
+static bool game_at_square(const int c, FILE *f, const bool boundary)
+{
+	fpos_t pos;
+	int x = tolower((unsigned char) c), d;
+	bool square;
+
+	if ((x < 'a' || x > 'h') && x != '@' && x != 'p') return false;
+	if ((!boundary && x >= 'a' && x <= 'h') || fgetpos(f, &pos) != 0) {
+		if (boundary) return false;
+		d = getc(f);
+		if (d != EOF) ungetc(d, f);
+		return x >= 'a' && x <= 'h' && d >= '1' && d <= '8';
+	}
+	if (x == 'p') x = getc(f) == '@' ? '@' : EOF;
+	if (x == '@') {
+		const int n = getc(f);
+		x = n == EOF ? EOF : tolower((unsigned char) n);
+	}
+	d = getc(f);
+	square = x >= 'a' && x <= 'h' && d >= '1' && d <= '8';
+	if (fsetpos(f, &pos) != 0) return false;
+	return square;
+}
+
+template <class In> static int game_read_pgn(Game *game, In *f)
 {
 	int c, state, i, j, k, n = 0;
 	bool found = false, number_in_range = true, bad = false, cut = false, score_digit = false;
@@ -1375,7 +1593,9 @@ int game_import_pgn_status(Game *game, FILE *f)
 	state = STATE_START;
 	i = j = k = 0;
 	while(state != STATE_END_GAME) {
-		c = getc(f);
+		GamePos before = {};
+		if (state == STATE_BEGIN_SCORE || state == STATE_END_SCORE) before = game_save_pos(f);
+		c = game_getc(f);
 		if (state == STATE_BEGIN_MOVE && (c == EOF || c == '{' || c == '*' || c == '[' || isspace(c))) {
 			// a word without a square that is a pass, as game_export_pgn() writes it: no move of a game (the passes
 			// are implied). Up to v4.5.5-nikque.32 it was read with the number after it as one move: the rest of
@@ -1388,8 +1608,8 @@ int game_import_pgn_status(Game *game, FILE *f)
 			state = STATE_END_SCORE;
 		}
 		// a game without any tag may follow the result: its first number, or its first move, is left for the next reading
-		if (state == STATE_END_SCORE && (isdigit(c) || c == '*' || (isalpha(c) && game_at_square(c, f)))) {
-			if (ungetc(c, f) == EOF) return GAME_IMPORT_INCOMPLETE;
+		if (state == STATE_END_SCORE && (isdigit(c) || c == '*' || game_at_square(c, f, true))) {
+			if (!(before.ok ? game_restore_pos(f, before) : game_ungetc(c, f))) return GAME_IMPORT_INCOMPLETE;
 			break;
 		}
 		if  (c == EOF) {
@@ -1398,7 +1618,7 @@ int game_import_pgn_status(Game *game, FILE *f)
 			state = STATE_END_GAME;
 		}  else  if  (c == '{') { // skip comments
 			do {
-				c = getc(f);
+				c = game_getc(f);
 			} while(c != EOF && c != '}');
 			if (c == EOF) cut = true;
 		}  else  if  (c == '[') {
@@ -1409,15 +1629,17 @@ int game_import_pgn_status(Game *game, FILE *f)
 				j = 0;
 				break;
 			case STATE_BEGIN_MOVE:
+			case STATE_BEGIN_MOVE_N:
+			case STATE_END_MOVE_N:
 				bad = true;
 				[[fallthrough]];
 			case STATE_END_MOVE:
 			case STATE_END_SCORE:
-				if (ungetc(c, f) == EOF) return GAME_IMPORT_INCOMPLETE;
+				if (!game_ungetc(c, f)) return GAME_IMPORT_INCOMPLETE;
 				state = STATE_END_GAME;
 				break;
 			default:
-				warn("unexpected '['");
+				game_warn(f, "unexpected '['");
 			}
 		}  else  if  (c == ']') {
 			switch(state) {
@@ -1425,7 +1647,7 @@ int game_import_pgn_status(Game *game, FILE *f)
 				state = STATE_END_INFO;
 				break;
 			default:
-				warn("unmatched ']'");
+				game_warn(f, "unmatched ']'");
 				break;
 			}
 		}  else  if  (c == '"') {
@@ -1442,11 +1664,9 @@ int game_import_pgn_status(Game *game, FILE *f)
 					info_value[j] = '\0';
 					j = 0;					
 					if (string_is(info_tag, "black")) {
-						memcpy(game->name[BLACK], info_value, 31);
-						game->name[BLACK][31] = '\0';
+						game_set_name(game->name[BLACK], info_value);
 					} else if (string_is(info_tag, "white")) {
-						memcpy(game->name[WHITE], info_value, 31);
-						game->name[WHITE][31] = '\0';
+						game_set_name(game->name[WHITE], info_value);
 					} else if (string_is(info_tag, "date")) {
 						// (the whole date, in range: else the game has no date)
 						if (parse_numbers(info_value, "..", 3, value) && date_is_valid(value)) {
@@ -1457,7 +1677,7 @@ int game_import_pgn_status(Game *game, FILE *f)
 							game->date.hour = value[0]; game->date.minute = value[1]; game->date.second = value[2];
 						}
 					} else if (string_is(info_tag, "fen")) {
-						game_set_initial_board(game, info_value, board_from_FEN);
+						game_set_initial_board(game, info_value, board_from_FEN, f);
 					}
 					break;
 			}				
@@ -1483,25 +1703,25 @@ int game_import_pgn_status(Game *game, FILE *f)
 				move[k++] = c;
 				if (i < 60) {
 					move[k] = '\0';
-					const int prefix = move[0] == '@' ? 1 : (tolower(move[0]) == 'p' && move[1] == '@' ? 2 : 0);
+					const int prefix = move[0] == '@' ? 1 : (tolower((unsigned char) move[0]) == 'p' && move[1] == '@' ? 2 : 0);
 					game->move[i] = k == prefix + 2 ? string_to_coordinate(move + prefix) : NOMOVE;
 					if (game->move[i] == NOMOVE) bad = true;
 					i++;
 				} else if (i == 60) {
-					warn("PGN contains more than 60 moves; excess moves ignored\n");
+					game_warn(f, "PGN contains more than 60 moves; excess moves ignored\n");
 					i = 61;
 				}
 				break;
 			case STATE_BEGIN_INFO:
-				if (j >= info_size) warn("info tag too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info tag too long, will be truncated.");
 				else info_tag[j++] = c;
 				break;
 			case STATE_BEGIN_VALUE:
-				if (j >= info_size) warn("info value too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info value too long, will be truncated.");
 				else info_value[j++] = c;
 				break;
 			default:
-				warn("unexpected digit %c", c);
+				game_warn(f, "unexpected digit %c", c);
 				break;
 			}
 		}  else  if  (c == '*') {
@@ -1515,11 +1735,11 @@ int game_import_pgn_status(Game *game, FILE *f)
 				score[0] = score[1] = -SCORE_INF; // (a game that is not finished: no warning, game_save_pgn() writes it this way)
 				break;
 			case STATE_BEGIN_VALUE:
-				if (j >= info_size) warn("info value too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info value too long, will be truncated.");
 				else info_value[j++] = c;
 				break;
 			default:
-				warn("unexpected '*' %d", state);
+				game_warn(f, "unexpected '*' %d", state);
 				break;
 			}
 		}  else  if  (c == '.') {
@@ -1530,26 +1750,26 @@ int game_import_pgn_status(Game *game, FILE *f)
 			case STATE_END_MOVE_N:
 				break;
 			case STATE_BEGIN_INFO:
-				if (j >= info_size) warn("info tag too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info tag too long, will be truncated.");
 				else info_tag[j++] = c;
 				break;
 			case STATE_BEGIN_VALUE:
-				if (j >= info_size) warn("info value too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info value too long, will be truncated.");
 				else info_value[j++] = c;
 				break;
 			default:
-				warn("unexpected '.'");
+				game_warn(f, "unexpected '.'");
 				break;
 			}
 		} else if (c == '/' && state == STATE_BEGIN_MOVE_N && n == 1) {
 			// the result of a draw: 1/2-1/2
 			for (const char *p = "2-1/2"; *p && !cut; ++p) {
-				c = getc(f);
+				c = game_getc(f);
 				if (c == EOF) cut = true;
 				else if (c != *p) { // (not a result: the rest of the line is left out)
 					bad = true;
-					while (c != EOF && c != '\n' && c != '[') c = getc(f);
-					if (c == '[') ungetc(c, f);
+					while (c != EOF && c != '\n' && c != '[') c = game_getc(f);
+					if (c == '[') game_ungetc(c, f);
 					break;
 				}
 			}
@@ -1561,26 +1781,26 @@ int game_import_pgn_status(Game *game, FILE *f)
 				score[0] = n;
 				break;
 			case STATE_BEGIN_INFO:
-				if (j >= info_size) warn("info tag too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info tag too long, will be truncated.");
 				else info_tag[j++] = c;
 				break;
 			case STATE_BEGIN_VALUE:
-				if (j >= info_size) warn("info value too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info value too long, will be truncated.");
 				else info_value[j++] = c;
 				break;
 			case STATE_END_MOVE_N:
 			case STATE_END_MOVE:
 				break;
 			default:
-				warn("unexpected '-'");
+				game_warn(f, "unexpected '-'");
 				break;
 			}
 		}  else  if  (isalpha(c) || c == '@') {
 			switch(state) {
 			case STATE_START:
 			case STATE_END_INFO:
-				if (!game_at_square(c, f)) {
-					warn("unexpected %c", c);
+				if (!game_at_square(c, f, false)) {
+					game_warn(f, "unexpected %c", c);
 					break;
 				}
 				[[fallthrough]];
@@ -1592,18 +1812,18 @@ int game_import_pgn_status(Game *game, FILE *f)
 				break;
 			case STATE_BEGIN_MOVE:
 				if (k < 4) move[k++] = c;
-				else warn("unexpected %c", c);
+				else game_warn(f, "unexpected %c", c);
 				break;
 			case STATE_BEGIN_INFO:
-				if (j >= info_size) warn("info tag too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info tag too long, will be truncated.");
 				else info_tag[j++] = c;
 				break;
 			case STATE_BEGIN_VALUE:
-				if (j >= info_size) warn("info value too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info value too long, will be truncated.");
 				else info_value[j++] = c;
 				break;
 			default:
-				warn("unexpected %c", c);
+				game_warn(f, "unexpected %c", c);
 				break;
 			}
 		}  else  if  (isspace(c)) {
@@ -1613,11 +1833,11 @@ int game_import_pgn_status(Game *game, FILE *f)
 				state = STATE_END_SCORE;
 				break;
 			case STATE_BEGIN_INFO:
-				if (j >= info_size) warn("info tag too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info tag too long, will be truncated.");
 				else info_tag[j++] = c;
 				break;
 			case STATE_BEGIN_VALUE:
-				if (j >= info_size) warn("info value too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info value too long, will be truncated.");
 				else info_value[j++] = c;
 				break;
 			default:
@@ -1626,15 +1846,15 @@ int game_import_pgn_status(Game *game, FILE *f)
 		} else {
 			switch(state) {
 			case STATE_BEGIN_INFO:
-				if (j >= info_size) warn("info tag too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info tag too long, will be truncated.");
 				else info_tag[j++] = c;
 				break;
 			case STATE_BEGIN_VALUE:
-				if (j >= info_size) warn("info value too long, will be truncated.");
+				if (j >= info_size) game_warn(f, "info value too long, will be truncated.");
 				else info_value[j++] = c;
 				break;
 			default:
-				warn("unexpected %c", c);
+				game_warn(f, "unexpected %c", c);
 				break;
 			}
 		}
@@ -1642,19 +1862,22 @@ int game_import_pgn_status(Game *game, FILE *f)
 	}
 
 	if (cut) {
-		warn("a PGN game is cut by the end of the file\n");
+		game_warn(f, "a PGN game is cut by the end of the file\n");
 		game->hash = game_moves_hash(game);
 		return GAME_IMPORT_INCOMPLETE;
 	}
 	if (found && (!game_check(game) || bad)) {
-		warn("error while importing a PGN game\n");
+		game_warn(f, "error while importing a PGN game\n");
 		game->hash = game_moves_hash(game);
 		return GAME_IMPORT_SKIPPED; // (the games after it are read)
 	}
-	if (!number_in_range) warn("a move number or a score of a PGN game has more than 6 digits: it is not read\n");
+	if (!number_in_range) game_warn(f, "a move number or a score of a PGN game has more than 6 digits: it is not read\n");
 	game->hash = game_moves_hash(game);
 	return found ? GAME_IMPORT_READ : GAME_IMPORT_NONE;
 }
+
+int game_import_pgn_status(Game *game, FILE *f) { return game_read_pgn(game, f); }
+int game_import_pgn_from(Game *game, GameText *t) { return game_read_pgn(game, t); }
 
 /**
  * @brief Write a game to a pgn file.

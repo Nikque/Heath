@@ -48,8 +48,18 @@ typedef struct OkoGame {
 	char move[61];
 } OkoGame;
 
+/** A text in the memory, read as a file is: the same parsers read the games of both (see base_read_games) */
+typedef struct GameText {
+	const char *p, *end;       /**< next character, end of the text */
+	const char *start;         /**< start of the file (the text after it does not have it: NULL) */
+	bool at_end;               /**< a character after the end was asked for */
+	bool quiet;                /**< no warning is written */
+	bool warned;               /**< there was a warning, written or not */
+} GameText;
+
 /* function declarations */
 void game_init(Game*);
+unsigned long long game_moves_hash(const Game*);
 void game_copy(Game*, const Game*);
 bool game_get_board(const Game*, const int, Board*);
 bool game_get_board_at_empties(const Game*, int, Board*, int*);
@@ -64,6 +74,7 @@ void game_write(const Game*, FILE*);
 void game_import_text(Game*, FILE*);
 bool game_import_text_checked(Game*, FILE*);
 int game_import_text_status(Game*, FILE*);
+int game_import_text_open(Game*, FILE*);
 void game_skip_utf8_bom(FILE*);
 void game_import_wthor(Game*, FILE*);
 void game_import_ggf(Game*, FILE*);
@@ -72,6 +83,11 @@ void game_import_sgf(Game*, FILE *);
 enum { GAME_IMPORT_INCOMPLETE = -1, GAME_IMPORT_NONE = 0, GAME_IMPORT_READ = 1, GAME_IMPORT_SKIPPED = 2 };
 int game_import_ggf_checked(Game*, FILE*);
 int game_import_sgf_checked(Game*, FILE *);
+int game_import_text_from(Game*, GameText*);
+int game_import_ggf_from(Game*, GameText*);
+int game_import_sgf_from(Game*, GameText*);
+int game_import_pgn_from(Game*, GameText*);
+bool game_import_edx_from(Game*, const char*);
 int parse_ggf(Game*, const char*);
 int parse_ggf_board(Game*, const char*, Board*);
 void game_import_pgn(Game*, FILE *);

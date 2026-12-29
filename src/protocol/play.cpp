@@ -181,7 +181,7 @@ bool play_load(Play *play, const char *file)
 		return false;
 	}
 	strcpy(ext, file + l - 4); string_to_lowercase(ext);
-	if (string_is(ext, ".txt")) load = game_import_text_status;
+	if (string_is(ext, ".txt")) load = game_import_text_open;
 	else if (string_is(ext, ".ggf")) load = game_import_ggf_checked;
 	else if (string_is(ext, ".sgf")) load = game_import_sgf_checked;
 	else if (string_is(ext, ".pgn")) load = game_import_pgn_status;
@@ -190,13 +190,14 @@ bool play_load(Play *play, const char *file)
 		sprintf(play->error_message, "Unknown game format extension: %s\n", ext);
 		return false;
 	}
-	f = file_open(file, !load ? "rb" : "r");
+	// PGN lookahead restores the stream position; Windows text mode miscomputes positions on LF-only files.
+	f = file_open(file, !load || load == game_import_pgn_status ? "rb" : "r");
 	if (f == NULL) {
 		snprintf(play->error_message, PLAY_MESSAGE_MAX_LENGTH, "Cannot open file %s\n", file); // the name can be longer than the message
 		return false;
 	}
 
-	if (load == game_import_text_status || load == game_import_sgf_checked) game_skip_utf8_bom(f);
+	if (load == game_import_text_open || load == game_import_sgf_checked) game_skip_utf8_bom(f);
 	const bool valid = load ? load(&game, f) == GAME_IMPORT_READ : game_read_checked(&game, f);
 	const bool error = ferror(f) != 0;
 	if (fclose(f) != 0 || error || !valid) {

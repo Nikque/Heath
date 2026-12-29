@@ -285,6 +285,78 @@ exhausted:
 	return NULL;
 }
 
+/**
+ * @brief Read characters from a text file opened as a binary one ("rb"): the same as fread from the file opened as a text ("r"), faster.
+ *
+ * With Windows, an end of line is a carriage return and a line feed in the file, and only a line feed here; a character 26 ends the file.
+ *
+ * @param to Where to put them.
+ * @param n Number of characters.
+ * @param f File.
+ * @param cut Set to true on Windows if non-whitespace data follows a Ctrl-Z character.
+ * @return the number of characters read: fewer than n at the end of the file (or if it cannot be read: see ferror).
+ */
+size_t text_read(char *to, const size_t n, FILE *f, bool *cut)
+{
+#ifdef _WIN32
+	size_t done = 0, got;
+
+	while (done < n && (got = fread(to + done, 1, n - done, f)) > 0) {
+		char *p = to + done, *end = p + got, *out, tail = '\0';
+
+		if (end[-1] == '\r') { // (is it the start of an end of line ?)
+			const int c = getc(f);
+			tail = c == '\n' ? '\n' : '\r';
+			if (c != '\n' && c != EOF) ungetc(c, f);
+			--end;
+		}
+		if (char *const last = (char*) memchr(p, 26, end - p)) {
+			if (cut != NULL) {
+				// (a character 26 at the very end of the file has nothing after it to lose;
+				// any non-whitespace character after it means games/text follow Ctrl-Z)
+				bool more = false;
+				for (const char *q = last + 1; q < end; ++q) {
+					if (*q != 26 && *q != '\0' && !isspace((unsigned char) *q)) { more = true; break; }
+				}
+				if (!more) {
+					unsigned char rest[4096];
+					size_t r;
+					while (!more && (r = fread(rest, 1, sizeof rest, f)) > 0) {
+						for (size_t i = 0; i < r; ++i) {
+							if (rest[i] != 26 && rest[i] != '\0' && !isspace(rest[i])) { more = true; break; }
+						}
+					}
+					if (ferror(f)) more = true;
+				}
+				if (more) *cut = true;
+			}
+			_fseeki64(f, 0, SEEK_END);
+			end = last;
+			tail = '\0';
+		}
+		out = p = (char*) memchr(p, '\r', end - p);
+		if (p == NULL) out = end;
+		else while (p < end) { // (p: a carriage return)
+			char *next;
+
+			if (!(p + 1 < end && p[1] == '\n')) *out++ = '\r';
+			++p;
+			next = (char*) memchr(p, '\r', end - p);
+			if (next == NULL) next = end;
+			memmove(out, p, next - p);
+			out += next - p;
+			p = next;
+		}
+		if (tail) *out++ = tail;
+		done = out - to;
+	}
+	return done;
+#else
+	(void) cut;
+	return fread(to, 1, n, f);
+#endif
+}
+
 #if defined(LIB_BUILD) && defined(_WIN32)
 /*
  * File names in UTF-8 for the library on Windows.

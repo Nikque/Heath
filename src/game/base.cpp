@@ -11,6 +11,7 @@
 #include "util/cpp_headers.h"
 #include "game/base.h"
 #include "util/options.h"
+#include "util/run.h"
 #include "search/search.h"
 #include "app/perft.h"
 #include "book/book.h"
@@ -1026,6 +1027,43 @@ void base_free(Base *base)
 }
 
 /**
+ * @brief Add games to a game database.
+ *
+ * @return the number of games added: fewer than n if the memory is exhausted.
+ */
+static int base_append_games(Base *base, const Game *game, const int n)
+{
+	int done = 0;
+
+	while (done < n) {
+		if (base->n_games == base->size) {
+			Game *ptr;
+			int size = base->size;
+
+			if (size == 0) size = 16384;
+			else if (size < 1 << 20) size *= 2;
+			else size += (int) MIN((long long) size / 2, INT_MAX - (long long) size);
+			ptr = size > base->size && (size_t) size <= SIZE_MAX / sizeof *ptr ? (Game*) realloc(base->game, size * sizeof *ptr) : NULL;
+			if (ptr == NULL && base->size >= 1 << 14 && base->size < INT_MAX / 2) {
+				size = base->size + base->size / 16;
+				if ((size_t) size <= SIZE_MAX / sizeof *ptr) ptr = (Game*) realloc(base->game, size * sizeof *ptr);
+			}
+			if (ptr == NULL) {
+				error("cannot reallocate base game");
+				break;
+			}
+			base->game = ptr;
+			base->size = size;
+		}
+		const int k = MIN(n - done, base->size - base->n_games);
+		memcpy((void*) (base->game + base->n_games), (const void*) (game + done), k * sizeof (Game));
+		base->n_games += k;
+		done += k;
+	}
+	return done;
+}
+
+/**
  * @brief Add a game to a game database.
  *
  * @param base Game base.
@@ -1034,22 +1072,7 @@ void base_free(Base *base)
  */
 bool base_append(Base *base, const Game *game)
 {
-	if (base->n_games == base->size) {
-		Game *ptr;
-		int size = base->size;
-
-		if (size == 0) size = 16384;
-		else size *= 2;
-		ptr = (Game*) realloc(base->game, size * sizeof (Game));
-		if (ptr == NULL) {
-			error("cannot reallocate base game");
-			return false;
-		}
-		base->game = ptr;
-		base->size = size;
-	}
-	base->game[base->n_games++] = *game;
-	return true;
+	return base_append_games(base, game, 1) == 1;
 }
 
 /** A game and its place in the base, to sort the games (base_unique). */
@@ -1124,130 +1147,297 @@ void base_unique(Base *base)
 	base->n_games = k;
 }
 
-/**
- * @brief Read a game from a file: GAME_IMPORT_READ, GAME_IMPORT_NONE (no game left), or GAME_IMPORT_INCOMPLETE
- * (a game cut by the end of the file: the file is not read completely).
- */
-static int base_import_text(Game *game, FILE *f) { return game_import_text_status(game, f); }
-static int base_import_edx(Game *game, FILE *f)
-{
-	if (!game_read_checked(game, f)) return GAME_IMPORT_NONE;
-	return game_check(game) ? GAME_IMPORT_READ : GAME_IMPORT_SKIPPED;
-}
-
-static int base_import_wthor(Game *game, FILE *f)
+static bool base_edx_from(Game *game, const char *data) { return game_import_edx_from(game, data) && game_check(game); }
+static bool base_wthor_from(Game *game, const char *data)
 {
 	WthorGame thor;
-	const size_t n = fread(&thor, 1, sizeof thor, f);
-	if (!n && feof(f)) return GAME_IMPORT_NONE;
-	if (n != sizeof thor) return GAME_IMPORT_INCOMPLETE;
-	return wthor_to_game(&thor, game) ? GAME_IMPORT_READ : GAME_IMPORT_SKIPPED;
+
+	memcpy(&thor, data, sizeof thor);
+	return wthor_to_game(&thor, game);
+}
+
+/** The games read from a part of a file by a thread */
+typedef struct BasePart {
+	const char *first, *last;  /**< the part: its games start there */
+	const char *end;           /**< after the last game read */
+	Game *game;
+	int n, size;
+	struct Told { const char *p; int n; } *told; /**< the games that have a warning to write (their place, and the number of the others before them) */
+	int n_told, told_size;
+} BasePart;
+
+/** @return the next character that is not a space: between two games, the parsers do not see them (in the text form, an empty line is a game) */
+static const char* base_text_skip(const char *p, const char *end, int (*load)(Game*, GameText*))
+{
+	if (load != game_import_text_from) while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) ++p;
+	return p;
+}
+
+/** @brief Read quietly the games that start in a part. It stops before a game that is not whole; the ones that have a warning to write are to be read again. */
+static void base_part_read(BasePart *part, int (*load)(Game*, GameText*), const char *end, const char *start)
+{
+	GameText t = {part->first, end, start, false, true, false};
+
+	part->n = part->n_told = 0;
+	part->end = part->first;
+	while (t.p < part->last) {
+		const char *const p = t.p;
+
+		if (part->n == part->size) {
+			if (part->size > INT_MAX / 2) return;
+			const int size = part->size ? 2 * part->size : 1024;
+			Game *game = (size_t) size <= SIZE_MAX / sizeof *game ? (Game*) realloc(part->game, size * sizeof *game) : NULL;
+
+			if (game == NULL) return;
+			part->game = game;
+			part->size = size;
+		}
+		const int r = load(part->game + part->n, &t);
+		if ((r != GAME_IMPORT_READ && r != GAME_IMPORT_SKIPPED) || t.at_end) return;
+		if (t.warned || r == GAME_IMPORT_SKIPPED) {
+			if (part->n_told == part->told_size) {
+				if (part->told_size > (INT_MAX - 64) / 2) return;
+				const int size = 2 * part->told_size + 64;
+				BasePart::Told *told = (size_t) size <= SIZE_MAX / sizeof *told ? (BasePart::Told*) realloc(part->told, size * sizeof *told) : NULL;
+
+				if (told == NULL) return;
+				part->told = told;
+				part->told_size = size;
+			}
+			part->told[part->n_told++] = {p, part->n};
+			t.warned = false;
+		} else ++part->n;
+		part->end = t.p = base_text_skip(t.p, part->last, load);
+	}
+}
+
+/** @return a place after p where a game probably starts (base_read_text looks if one does), or end */
+static const char* base_text_cut(const char *p, const char *end, int (*load)(Game*, GameText*))
+{
+	while ((p = (const char*) memchr(p, '\n', end - p)) != NULL && ++p < end) {
+		if (load == game_import_text_from) return p;
+		if (load == game_import_pgn_from) {
+			if (end - p >= 7 && memcmp(p, "[Event ", 7) == 0) return p;
+		} else if (end - p >= 2 && p[0] == '(' && p[1] == ';') return p;
+	}
+	return end;
+}
+
+/**
+ * @brief Read the games of a text file.
+ *
+ * What a parser reads only depends on where it starts: the threads read the games from several places of a block at the same time, and the games of a
+ * place are taken if the games before it end there. Else, and for the games that have a warning to write, they are read one by one in their order.
+ *
+ * @param f File (opened in binary mode).
+ * @param load Parser.
+ * @param take Given the games (their number too); it returns how many it took.
+ * @param to Given to take.
+ * @param ok Set to false if the file is not read to its end, or if a game was left out.
+ * @return the number of games taken.
+ */
+static int base_read_text(FILE *f, int (*load)(Game*, GameText*), int (*take)(void*, const Game*, int), void *to, bool *ok)
+{
+	const int n_threads = options.n_task, n_parts = n_threads > 1 ? MIN(4 * n_threads, 128) : 1;
+	size_t size = (size_t) MIN(n_parts, 64) << 18, n = 0;
+	char *data = (char*) malloc(size);
+	BasePart *part = (BasePart*) calloc(n_parts, sizeof *part);
+	bool last = false, stop = false, first = true;
+	int n_games = 0, i;
+
+	const auto give = [&](const Game *game, const int count) {
+		const int most = MIN(count, INT_MAX - n_games), taken = take(to, game, most);
+		n_games += taken;
+		if (taken < count) { *ok = false; stop = true; }
+	};
+	if (data == NULL || part == NULL) {
+		warn("Cannot allocate the memory to read the games\n");
+		*ok = false;
+		stop = true;
+	}
+	while (!stop) {
+		if (!last) {
+			bool cut_by_eof = false;
+			const size_t want = size - n, got = text_read(data + n, want, f, &cut_by_eof);
+			n += got;
+			last = got < want;
+			if (ferror(f) || cut_by_eof) *ok = false; // (the games before the error or Ctrl-Z are read, but file is incomplete)
+		}
+		const char *const end = data + n, *const start = first ? data : NULL;
+		const char *p = data, *cut = data;
+		for (i = 0; i < n_parts; ++i) {
+			part[i].first = cut;
+			if (i + 1 == n_parts || cut == end) cut = end;
+			else if (cut < data + n / n_parts * (i + 1)) cut = base_text_cut(data + n / n_parts * (i + 1), end, load);
+			part[i].last = cut;
+		}
+		run_each(n_parts, n < 65536 ? 1 : n_threads, [&](const int i) { base_part_read(part + i, load, end, start); });
+		// one game, with its warnings; false if it goes on after the block
+		const auto read = [&]() {
+			Game game;
+			GameText t = {p, end, start, false, true, false};
+			int r = load(&game, &t);
+
+			if (t.at_end && !last) return false;
+			if (t.warned) {
+				t = {p, end, start, false, false, false};
+				r = load(&game, &t);
+			}
+			p = base_text_skip(t.p, end, load);
+			if (r == GAME_IMPORT_READ) give(&game, 1);
+			else if (r == GAME_IMPORT_SKIPPED) *ok = false; // Collect subsequent valid games, but never replace a database read only in part.
+			else {
+				// a ggf or sgf game cut by the end of the file: the file is not complete (base correct does not replace it)
+				if (r == GAME_IMPORT_INCOMPLETE) *ok = false;
+				stop = true;
+			}
+			return true;
+		};
+		for (i = 0; !stop; ) {
+			while (i < n_parts && (part[i].first < p || part[i].first == part[i].end)) ++i;
+			if (i < n_parts && part[i].first == p) {
+				const BasePart *const a = part + i++;
+				int k = 0;
+
+				for (int j = 0; j < a->n_told && !stop; k = a->told[j++].n) {
+					if (a->told[j].n > k) give(a->game + k, a->told[j].n - k);
+					p = a->told[j].p;
+					if (!stop) read();
+				}
+				if (!stop && a->n > k) give(a->game + k, a->n - k);
+				p = a->end;
+			} else if (!read()) break; // (with what comes after it)
+		}
+		if (stop) break;
+		n = (size_t) (end - p);
+		memmove(data, p, n);
+		if (p > data) first = false;
+		if (n == size) { // (a game longer than the block)
+			char *more = size <= SIZE_MAX / 2 ? (char*) realloc(data, 2 * size) : NULL;
+			if (more == NULL) {
+				warn("Cannot allocate the memory to read the games\n");
+				*ok = false;
+				break;
+			}
+			data = more;
+			size *= 2;
+		}
+	}
+	if (part) for (i = 0; i < n_parts; ++i) { free(part[i].game); free(part[i].told); }
+	free(part);
+	free(data);
+	return n_games;
+}
+
+/**
+ * @brief Read the games of a file of records of the same size.
+ *
+ * @param f File, at its first record.
+ * @param limit Maximum number of records to read (negative: until end of file).
+ * @param size Size of a record.
+ * @param load Reads a record: false if it does not hold a game (it is left out, and the file is told as not read completely).
+ * @param take Given the games (their number too); it returns how many it took.
+ * @param to Given to take.
+ * @param ok Set to false if the file is not read to its end.
+ * @param rest Bytes of the record cut by the end of the file.
+ * @return the number of games taken.
+ */
+static int base_read_records(FILE *f, int limit, const size_t size, bool (*load)(Game*, const char*), int (*take)(void*, const Game*, int), void *to, bool *ok, size_t *rest)
+{
+	enum { PIECE = 1024 };
+	const int n_parts = options.n_task > 1 ? MIN(4 * options.n_task, 128) : 1;
+	char *data = (char*) malloc(n_parts * PIECE * size);
+	Game *game = (Game*) malloc(n_parts * PIECE * sizeof *game);
+	int n_games = 0;
+	bool last = false;
+
+	*rest = 0;
+	if (data == NULL || game == NULL) {
+		warn("Cannot allocate the memory to read the games\n");
+		*ok = false;
+	} else while (!last) {
+		const int want = limit < 0 ? n_parts * PIECE : MIN(limit, n_parts * PIECE);
+		const size_t got = fread(data, 1, want * size, f);
+		int n = (int) (got / size), sound[128];
+
+		if (limit >= 0) limit -= n;
+		last = n < want || limit == 0;
+		if (last) *rest = got % size;
+		if (ferror(f)) *ok = false;
+		run_each((n + PIECE - 1) / PIECE, options.n_task, [&](const int i) {
+			int k = i * PIECE;
+			const int end = MIN(n, k + PIECE);
+			for (int j = k; j < end; ++j) if (load(game + k, data + j * size)) ++k;
+			sound[i] = k - i * PIECE;
+		});
+		int all = 0;
+		for (int i = 0; i < (n + PIECE - 1) / PIECE; ++i) {
+			if (all < i * PIECE) memmove((void*) (game + all), game + i * PIECE, sound[i] * sizeof *game);
+			all += sound[i];
+		}
+		if (all < n) { *ok = false; n = all; } // (records that are not games)
+		const int taken = take(to, game, MIN(n, INT_MAX - n_games));
+		n_games += taken;
+		if (taken < n) { *ok = false; last = true; }
+	}
+	free(data);
+	free(game);
+	return n_games;
 }
 
 /**
  * @brief Read the games of a file, one after the other.
  *
  * @param file Game filename.
- * @param take Given each game; false stops the reading.
+ * @param take Given the games (their number too); it returns how many it took: fewer stops the reading.
  * @param to Given to take.
  * @param complete Set to true if the file was opened and read to its end, without any error.
  * @return the number of games taken.
  */
-static int base_read_games(const char *file, bool (*take)(void*, const Game*), void *to, bool *complete)
+static int base_read_games(const char *file, int (*take)(void*, const Game*, int), void *to, bool *complete)
 {
-	int (*load)(Game*, FILE*) = base_import_text;
-	Game game;
+	int (*load)(Game*, GameText*) = NULL;
 	FILE *f;
 	char ext[8];
-	int l, n_games = 0, records = 0, r = GAME_IMPORT_NONE;
+	int l, n_games = 0;
 	bool ok = true;
-	WthorHeader header = {};
+	size_t rest;
 
 	*complete = false;
 	l = strlen(file);
 	if (l < 4) { warn("Unknown game format extension: %s\n", file); return 0; }
 	strcpy(ext, file + l - 4); string_to_lowercase(ext);
-	if (string_is(ext, ".txt")) load = base_import_text;
-	else if (string_is(ext, ".ggf")) load = game_import_ggf_checked;
-	else if (string_is(ext, ".sgf")) load = game_import_sgf_checked;
-	else if (string_is(ext, ".pgn")) load = game_import_pgn_status;
-	else if (string_is(ext, ".wtb")) load = base_import_wthor;
-	else if (string_is(ext, ".edx")) load = base_import_edx;
-	else {
+	const bool is_wthor = string_is(ext, ".wtb"), is_edx = string_is(ext, ".edx");
+	if (string_is(ext, ".txt")) load = game_import_text_from;
+	else if (string_is(ext, ".ggf")) load = game_import_ggf_from;
+	else if (string_is(ext, ".sgf")) load = game_import_sgf_from;
+	else if (string_is(ext, ".pgn")) load = game_import_pgn_from;
+	else if (!is_wthor && !is_edx) {
 		warn("Unknown game format extension: %s\n", ext);
 		return 0;
 	}
 
-	if (load == base_import_wthor || load == base_import_edx) f = file_open(file, "rb");
-	else f = file_open(file, "r");
+	f = file_open(file, "rb"); // (see text_read)
 	if (f == NULL) {
 		warn("Cannot open file %s\n", file);
 		return 0;
 	}
 
 	info("loading games...");
-	if (load == base_import_text || load == game_import_sgf_checked) game_skip_utf8_bom(f);
-	if (load == base_import_wthor && (!wthor_header_read(&header, f) || header.n_games < 0)) ok = false;
-	// the last game of a file is read when the end of the file is reached (a text file without an end of line
-	// after its last game, a pgn file): up to v4.5.5-nikque.15 it was not added
-	while (load != base_import_wthor || records < header.n_games) {
-		r = load(&game, f);
-		if (r != GAME_IMPORT_READ && r != GAME_IMPORT_SKIPPED) break;
-		if (load == base_import_wthor) ++records;
-		if (ferror(f)) { ok = false; break; }
-		if (r == GAME_IMPORT_SKIPPED) {
-			// Collect subsequent valid games, but never replace a database read only in part.
-			ok = false;
-			continue;
+	if (is_wthor) {
+		WthorHeader header;
+
+		if (!wthor_header_read(&header, f) || header.n_games < 0) ok = false;
+		else {
+			n_games = base_read_records(f, header.n_games, sizeof (WthorGame), base_wthor_from, take, to, &ok, &rest);
+			if (ok) ok = !rest && n_games == header.n_games && wthor_read_end(f, file);
 		}
-		if (n_games == INT_MAX || !take(to, &game)) { ok = false; break; }
-		++n_games;
-	}
-	if (ferror(f)) ok = false;
-	// a ggf or sgf game cut by the end of the file: the file is not complete (base correct does not replace it)
-	if (r == GAME_IMPORT_INCOMPLETE) ok = false;
-#ifdef _WIN32
-	// Windows text mode ("r") stops at character 26 (Ctrl-Z) before the physical end of the file:
-	// do not treat such a file as completely read, or appending / base correct would lose the games after it.
-	// Note that when Ctrl-Z lies in the last CRT read buffer, _ftelli64() can already equal the file size.
-	if (ok && load != base_import_wthor && load != base_import_edx) {
-		const long long pos = _ftelli64(f);
-		const long long end = _filelengthi64(_fileno(f));
-		if (end >= 0 && (pos < 0 || pos < end)) {
-			ok = false;
-		} else if (end > 0) {
-			FILE *raw = file_open(file, "rb");
-			if (raw == NULL) {
-				ok = false;
-			} else {
-				const long long tail_start = end > 16384 ? end - 16384 : 0;
-				char tail[16384];
-				if (_fseeki64(raw, tail_start, SEEK_SET) != 0) ok = false;
-				else {
-					const size_t got = fread(tail, 1, (size_t) (end - tail_start), raw);
-					if (ferror(raw) || (long long) got < end - tail_start) ok = false;
-					// (the character 26 that old programs put at the very end of a text file has nothing after it to lose)
-					const char *z = (const char*) memchr(tail, 26, got);
-					while (z && z < tail + got && (*z == 26 || *z == '\0' || isspace((unsigned char) *z))) ++z;
-					if (z && z < tail + got) ok = false;
-				}
-				fclose(raw);
-			}
-		}
-	}
-#endif
-	// a binary file ends after its last game: a truncated or damaged game stops before (up to v4.5.5-nikque.15
-	// the games read until then were taken for the whole file)
-	if (load == base_import_edx) {
-#ifdef _WIN32	// (ftell() fails from 2 GB on: up to v4.5.5-heath.25 such a file was told as not read completely)
-		const long long size = _ftelli64(f);
-#else
-		const long long size = ftello(f);
-#endif
-		if (!feof(f) || size % (long long) sizeof (Game) != 0) ok = false;
-	}
-	// ヘッダーに記録された局数と一致することを確かめる。
-	if (ok && load == base_import_wthor) ok = n_games == header.n_games && wthor_read_end(f, file);
+	} else if (is_edx) {
+		n_games = base_read_records(f, -1, sizeof (Game), base_edx_from, take, to, &ok, &rest);
+		// a binary file ends after its last game: a truncated or damaged game stops before (up to v4.5.5-nikque.15
+		// the games read until then were taken for the whole file)
+		if (rest) ok = false;
+	} else n_games = base_read_text(f, load, take, to, &ok);
 	info("done (%d games loaded)\n", n_games);
 	if (!ok) warn("%s could not be read completely (%d games loaded)\n", file, n_games);
 
@@ -1257,17 +1447,17 @@ static int base_read_games(const char *file, bool (*take)(void*, const Game*), v
 	return n_games;
 }
 
-/** @brief Take a game into a base (see base_read_games). */
-static bool base_take_game(void *to, const Game *game)
+/** @brief Take games into a base (see base_read_games). */
+static int base_take_games(void *to, const Game *game, const int n)
 {
-	return base_append((Base*) to, game);
+	return base_append_games((Base*) to, game, n);
 }
 
 // 抽出では、正常に読めた 0 局も空の出力にする。
 bool base_load_complete(Base *base, const char *file)
 {
 	bool complete;
-	base_read_games(file, base_take_game, base, &complete);
+	base_read_games(file, base_take_games, base, &complete);
 	return complete;
 }
 
@@ -1407,10 +1597,12 @@ bool base_writer_add(BaseWriter *w, const Game *game)
 	return w->ok;
 }
 
-/** @brief Take a game of the file into the file being written (see base_read_games). */
-static bool base_writer_take(void *to, const Game *game)
+/** @brief Take games of the file into the file being written (see base_read_games). */
+static int base_writer_take(void *to, const Game *game, const int n)
 {
-	return base_writer_add((BaseWriter*) to, game);
+	int i;
+	for (i = 0; i < n && base_writer_add((BaseWriter*) to, game + i); ++i) ;
+	return i;
 }
 
 /**
