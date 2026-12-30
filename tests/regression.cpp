@@ -28,12 +28,15 @@ static int test_error(FILE *f) {
  if(fail_flush_flag && flushed==f){flushed=NULL;fail_flush_flag=false;return 1;}
  return ferror(f);
 }
-static bool fail_game_replace, held_players;
+static bool fail_game_replace, held_players, fail_restore;
 #ifdef _WIN32
 static BOOL test_replace(const char *from,const char *to,DWORD flags){
  if(fail_game_replace&&!strcmp(to,"audit-j.wtb")){
   held_players=GetFileAttributesA("WTHOR.JOU.writing")!=INVALID_FILE_ATTRIBUTES;
   fail_game_replace=false;SetLastError(ERROR_ACCESS_DENIED);return FALSE;
+ }
+ if(fail_restore&&!strcmp(to,"WTHOR.JOU")&&!strncmp(from,"WTHOR.JOU.recover",17)){
+  fail_restore=false;SetLastError(ERROR_ACCESS_DENIED);return FALSE;
  }
  return MoveFileExA(from,to,flags);
 }
@@ -72,6 +75,9 @@ static int test_replace(const char *from,const char *to){
   struct stat st;
   held_players=stat("WTHOR.JOU.writing",&st)==0;
   fail_game_replace=false;errno=EACCES;return -1;
+ }
+ if(fail_restore&&!strcmp(to,"WTHOR.JOU")&&!strncmp(from,"WTHOR.JOU.recover",17)){
+  fail_restore=false;errno=EACCES;return -1;
  }
  return rename(from,to);
 }
@@ -1472,12 +1478,17 @@ static int case_after_38(const char *t)
   WthorBase now;bool ok=wthor_load(&now,"audit-j.wtb")&&now.n_players==w.n_players;
   wthor_free(&now);wthor_free(&w);base_free(&b);remove("audit-j.wtb");remove("WTHOR.JOU");return ok&&!saved?0:2;
  }
- if(!strcmp(t,"joushort")||!strcmp(t,"joulate")||!strcmp(t,"jousame")){
+ if(!strcmp(t,"joushort")||!strcmp(t,"joulate")||!strcmp(t,"jourestore")||!strcmp(t,"jounew")||!strcmp(t,"jousame")){
   Base b;Game g;game_init(&g);text_to_game("f5d6",&g);base_init(&b);base_append(&b,&g);
   WthorBase w,now;remove("WTHOR.JOU");remove("audit-j.wtb");
   if(!base_save(&b,"audit-j.wtb")||!wthor_load(&w,"audit-j.wtb"))return 2;
   strcpy(b.game[0].name[0],"added");
   bool ok=false;
+  const auto bytes=[](const char *path){
+   std::vector<unsigned char> data;FILE *in=fopen(path,"rb");
+   if(in){int c;while((c=fgetc(in))!=EOF)data.push_back((unsigned char)c);fclose(in);}
+   return data;
+  };
   if(!strcmp(t,"joushort")){
    if(!base_save(&b,"audit-j2.wtb")||!wthor_load(&now,"audit-j2.wtb")||now.n_players<=w.n_players)return 2;
    FILE *f;OPEN(f,"WTHOR.JOU","wb");if(!wthor_players_save(&w,"WTHOR.JOU",f))return 2;
@@ -1488,21 +1499,29 @@ static int case_after_38(const char *t)
    if(ok)wthor_free(&now);
    remove("audit-j2.wtb");
   }else if(!strcmp(t,"jousame")){
-   const auto bytes=[](const char *path){
-    std::vector<unsigned char> data;FILE *in=fopen(path,"rb");
-    if(in){int c;while((c=fgetc(in))!=EOF)data.push_back((unsigned char)c);fclose(in);}
-    return data;
-   };
    const auto games=bytes("audit-j.wtb"),players=bytes("WTHOR.JOU");
    ok=!games.empty()&&!players.empty()&&wthor_save(&w,"audit-j.wtb")
       &&games==bytes("audit-j.wtb")&&players==bytes("WTHOR.JOU");
   }else{
+   const bool fresh=!strcmp(t,"jounew"),restore=!strcmp(t,"jourestore");
+   const char *copy="WTHOR.JOU.recover",*other="WTHOR.JOU.recover.1";
+   if(file_exists(copy)||file_exists(other))return 2;
+   if(fresh){remove("audit-j.wtb");remove("WTHOR.JOU");}
+   if(restore){FILE *f;OPEN(f,copy,"wb");fputs("keep",f);fclose(f);}
+   const auto games=bytes("audit-j.wtb"),players=bytes("WTHOR.JOU"),prior=bytes(copy);
    if(!capture_begin(2))return 2;
-   fail_game_replace=true;bool saved=base_save(&b,"audit-j.wtb");char *msg=capture_end();
-   ok=!saved&&!fail_game_replace&&held_players&&msg&&strstr(msg,"WTHOR.JOU")&&strstr(msg,"audit-j.wtb");
+   fail_restore=restore;fail_game_replace=true;
+   bool saved=base_save(&b,"audit-j.wtb");char *msg=capture_end();
+   ok=!saved&&!fail_game_replace&&held_players&&msg&&strstr(msg,"audit-j.wtb")
+      &&games==bytes("audit-j.wtb")&&!file_exists("WTHOR.JOU.writing");
+   if(restore){
+    ok=ok&&!fail_restore&&strstr(msg,other)&&bytes(other)==players&&bytes(copy)==prior;
+    remove(copy);remove(other);
+   }else{
+    ok=ok&&!file_exists(copy)&&!file_exists(other)&&players==bytes("WTHOR.JOU")
+       &&(!fresh||(!file_exists("WTHOR.JOU")&&!file_exists("audit-j.wtb")));
+   }
    free(msg);
-   if(!wthor_load(&now,"audit-j.wtb"))return 2;
-   ok=ok&&now.n_games==1&&now.n_players>w.n_players;wthor_free(&now);
   }
   wthor_free(&w);base_free(&b);remove("audit-j.wtb");remove("WTHOR.JOU");return ok?0:2;
  }
@@ -1565,12 +1584,13 @@ static int case_after_38(const char *t)
    {"f5d6c3d3c4\r\n40-24\r\n",false},
    {"f5d6c3d3c4\rBlack wins",true},
    {"\xef\xbb\xbf" "f5d6c3d3c4 40-24",true},
+   {"f5d6c3d3c4 R2026",true},
    {"f5d6c3d3c4 Paris",true},
    {"f5d6c3d3c4; comment",true}
   };
   static const char *const bad_cases[]={
    "","40-24","Black wins","\xe9\xbb\x92\xe3\x81\xae\xe5\x8b\x9d\xe3\x81\xa1","a1",
-   "f5d6z9","f5z9","f5d6a1","f5d6 a1","f5d6 a1 c3","f5d6 f5 c3","f5 d6 z9 c3","f5d6 pa","f5d6c"
+   "f5d6 z9","f5d6 Z9  \n","f5d6\tA0 note","f5d6z9","f5z9","f5d6a1","f5d6 a1","f5d6 a1 c3","f5d6 f5 c3","f5 d6 z9 c3","f5d6 pa","f5d6c"
   };
   const char *name="audit-trail.txt";
   int bad=0,i;init_engine(1);UI *ui=ui_new();Play *p=ui->play;play_init(p,&ui->book);

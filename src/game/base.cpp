@@ -636,6 +636,33 @@ static void base_discard(FILE *f, const char *tmp)
 	fclose(f);
 }
 
+// 復元に失敗して残った控えは上書きしない。
+static bool wthor_backup(const char *path, char *copy, bool &exists)
+{
+	FILE *old = file_open(path, "rb");
+	if (!old) return errno == ENOENT;
+
+	sprintf(copy, "%s.recover", path);
+	FILE *backup;
+	for (unsigned i = 1; !(backup = file_open(copy, "wbx")); ++i) {
+		if (errno != EEXIST || i == UINT_MAX) {
+			fclose(old);
+			return false;
+		}
+		sprintf(copy, "%s.recover.%u", path, i);
+	}
+	exists = true;
+	char buf[8192];
+	bool ok = true;
+	while (const size_t n = fread(buf, 1, sizeof buf, old)) {
+		if (fwrite(buf, 1, n, backup) != n) { ok = false; break; }
+	}
+	if (ferror(old)) ok = false;
+	if (fclose(old) != 0) ok = false;
+	if (fclose(backup) != 0) ok = false;
+	return ok;
+}
+
 static bool base_commit(FILE *f, const char *tmp, const char *file, bool ok,
 	FILE *players, const char *tmp_players, const char *path, WthorBase *base)
 {
@@ -648,6 +675,8 @@ static bool base_commit(FILE *f, const char *tmp, const char *file, bool ok,
 	}
 	if (ferror(f)) ok = false;
 	if (fclose(f) != 0) ok = false;
+	char copy[FILENAME_MAX + 32];
+	bool exists = false;
 	// 共通の .writing は棋譜の置き替えまで保持し、新しい選手表は別名で書く。
 	if (ok && players) {
 		char next[FILENAME_MAX + 16];
@@ -659,6 +688,7 @@ static bool base_commit(FILE *f, const char *tmp, const char *file, bool ok,
 			ok = false;
 		} else {
 			ok = wthor_players_save(base, next, out) && base_replaceable(file)
+				&& wthor_backup(path, copy, exists)
 				&& base_same_file(game_lock.fd, tmp) && base_same_file(fileno(players), tmp_players)
 				&& base_same_file(table_lock.fd, next) && file_replace(next, path);
 			if (!ok && base_same_file(table_lock.fd, next)) file_remove(next);
@@ -666,8 +696,17 @@ static bool base_commit(FILE *f, const char *tmp, const char *file, bool ok,
 	}
 	if (ok && ((players && !base_same_file(fileno(players), tmp_players))
 		|| !base_same_file(game_lock.fd, tmp) || !file_replace(tmp, file))) {
-		if (players) warn("%s was replaced, but the games in %s were not replaced\n", path, file);
+		if (players) {
+			if (exists) {
+				if (!file_replace(copy, path))
+					warn("Games %s unchanged, restore of %s failed. Old players saved in %s\n", file, path, copy);
+			} else if (file_remove(path) != 0) {
+				warn("Games %s unchanged, but new players file %s could not be removed\n", file, path);
+			}
+		}
 		ok = false;
+	} else if (exists && file_remove(copy) != 0) {
+		warn("Cannot remove players backup %s\n", copy);
 	}
 	base_discard(players, tmp_players);
 	if (!ok) {
