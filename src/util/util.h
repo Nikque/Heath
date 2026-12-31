@@ -512,8 +512,10 @@ typedef struct Log {
 	Lock lock;
 } Log;
 
+bool log_file_allowed(const char*);
+
 /** @brief open a log file if allowed. */
-#define log_open(l, file) if ((l)->f == NULL && file != NULL) { \
+#define log_open(l, file) if ((l)->f == NULL && file != NULL && log_file_allowed(file)) { \
 	lock_init(l); \
 	(l)->f = file_open(file, "w"); \
 } else (void) 0

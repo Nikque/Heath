@@ -598,6 +598,59 @@ bool file_same(const char *a, const char *b)
 }
 
 
+/** 評価ファイルと組で読むファイルは、別の名前やリンクでも保護する。 */
+static bool log_matches_weights(const char *file)
+{
+	if (file_same(file, options.eval_file) || file_same(file, options.endorder_file)) return true;
+	if (options.pc_file && !string_is(options.pc_file, "off", "auto") && file_same(file, options.pc_file)) return true;
+
+	const auto matches = [file](const char *name, const char *env) {
+		if (!name || !*name) name = getenv(env);
+		return name && *name && !string_is(name, "off") && file_same(file, name);
+	};
+	if (matches(options.nnue_file, "HEATH_NNUE_FILE") ||
+		matches(options.nnue_lo_file, "HEATH_NNUE_LO_FILE") ||
+		matches(options.nnue_tilt_file, "HEATH_NNUE_TILT_FILE")) return true;
+
+	if (!options.eval_file) return false;
+	const size_t len = strlen(options.eval_file);
+	char *path = (char *) malloc(len + sizeof ".tilt.nn");
+	if (!path) return true;
+	memcpy(path, options.eval_file, len);
+	bool same = false;
+	for (const char *suffix : {".tilt", ".mpc", ".nn", ".nnlo", ".tilt.nn"}) {
+		strcpy(path + len, suffix);
+		if (file_same(file, path)) { same = true; break; }
+	}
+	free(path);
+	return same;
+}
+
+/** ログを書き始める前に、設定先と別名の book を保護する。 */
+bool log_file_allowed(const char *file)
+{
+	if (!file_same(file, options.book_file) && !log_matches_weights(file)) {
+		char header[8];
+		FILE *f;
+#ifndef _WIN32
+		struct stat st;
+		if (stat(file, &st) == 0 && !S_ISREG(st.st_mode)) return true;
+#endif
+		f = file_open(file, "rb");
+		if (f == NULL) {
+			if (errno == ENOENT) return true;
+		} else {
+			const size_t n = fread(header, 1, sizeof header, f);
+			const bool ok = !ferror(f) && (n != sizeof header ||
+				(memcmp(header, "XADEKOOB", 8) != 0 && memcmp(header, "EDAXBOOK", 8) != 0));
+			fclose(f);
+			if (ok) return true;
+		}
+	}
+	fprintf(stderr, "WARNING: %s is a book or an evaluation file: the log is not written.\n", file);
+	return false;
+}
+
 /**
  * @brief Duplicate a string.
  *
