@@ -1,5 +1,7 @@
 # Regression harness
 
+v4.5.5-heath.26.2 adds five cases to `tests/protocol-io.py` (`test_extract_empty`, `test_extract_cut_pgn`, `test_extract_incomplete`, `test_book_extract_case`, `test_open_text_trailing`). The last two check mixed-case `book extract` modes and the distinction between a trailing comment and an invalid move.
+
 The harness covers the 17 audit cases, legal-move and exact endgame checks, Cassio, and event handling. Build it with `tests\build-regression.cmd` from a Visual Studio 2022 x64 Developer Command Prompt. It needs Boost 1.92.0 (headers) in `third_party/boost_1_92_0` next to the repository, and the script builds with `/arch:AVX512`: the build runs only on a CPU with AVX-512 (F, BW, CD, DQ, VL). Set `EDAX_EVAL_FILE` to the path of an `eval.dat` of Heath (the one of a release ZIP, 64 slots) before running cases that search positions: `bin/data/eval.dat` of the repository is the one of eval2, read with a warning, and the evaluation is then wrong. Run commands from the repository root.
 
 Examples:

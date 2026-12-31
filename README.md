@@ -1,11 +1,13 @@
 # Heath (formerly newedax)
 
+[修正一覧 v4.5.5-heath.26.2](RELEASE-NOTES.ja.md#v455-heath262) · [Release notes](RELEASE-NOTES.md#v455-heath262)
+
 Heath (formerly newedax) is the Othello engine [Edax 4.5.5 nikque](https://github.com/Nikque/edax-reversi-AVX) (its eval2 line) ported to C++23.
 
 - Since v4.5.5-newedax.13 it has a new evaluation function, trained again with 64 feature slots (and a 48-slot build).
 - Since v4.5.5-heath.24 the 64-slot build also has small neural networks (NNUE) that correct the score.
 - With the same time per game, it is about 60 Elo stronger than with the eval2 evaluation.
-- It uses less memory for books than the C version.
+- A book position takes 40 bytes on 64-bit systems (less than the 48 bytes of C versions up to v4.5.5-nikque.37; since v4.5.5-nikque.38 the C version uses 32 bytes).
 
 [日本語](#日本語) · [Download](https://github.com/Nikque/Heath/releases/latest) · [Manual](manual/en/README.md) · [Release notes](RELEASE-NOTES.md) · [Tests and measurements](docs/validation/newedax.en.md)
 
@@ -33,8 +35,8 @@ For Linux and macOS executables, use the C version ([edax-reversi-AVX releases](
 
 ## Differences from the C version
 
-- **Memory**: a book position takes 40 bytes (48 in the C version). For 6.49 million positions, loading and saving with one thread peaked at 364 versus 665 MiB, or 362 versus 408 MiB in the other record order. These reductions range from 11% to 45%. The comparison used nikque.17 and `f8b4d1f`, 45 commits before the newedax.1 tag. [Measurement record](docs/port/MEASURE-1.md)
-- **Settings**: only Heath has `book-format` (the form of the saved books: `1`, `2` or `auto`), `keep-hash`, `book-leaf-parity`, `score-decimals`, and the settings of the networks and of the probcut file (`nnue`, `nnue-lo`, `nnue-lazy`, `pc-file`, `pc-tt`). Only the C version has `probcut-model`, `pc-slope`, `pc-dev` and `pc-mob`: Heath has the probcut model `refit` and the values of `pc-slope 1.3,12`, `pc-dev 2,0.04,0.75` and `pc-mob 2.219,-0.184,-0.350` built in (since v4.5.5-heath.20). With the networks of v4.5.5-heath.24, `pc-slope` is `1` and the slopes of `eval.dat.mpc` are used. The default of `lazy` is `auto` in Heath, `0` in the C version.
+- **Memory**: a book position takes 40 bytes (48 in C versions up to v4.5.5-nikque.37; 32 since v4.5.5-nikque.38). For 6.49 million positions, loading and saving with one thread peaked at 364 versus 665 MiB, or 362 versus 408 MiB in the other record order. These reductions range from 11% to 45%. The comparison used nikque.17 and `f8b4d1f`, 45 commits before the newedax.1 tag. [Measurement record](docs/port/MEASURE-1.md)
+- **Settings**: only Heath has `book-format` (the form of the saved books: `1`, `2` or `auto`), `keep-hash`, `book-leaf-parity`, `score-decimals`, and the settings of the networks and of the probcut file (`nnue`, `nnue-lo`, `nnue-lazy`, `pc-file`, `pc-tt`). Only the C version has `probcut-model`, `pc-dev` and `pc-mob`: Heath has the probcut model `refit` and the values of `pc-dev 2,0.04,0.75` and `pc-mob 2.219,-0.184,-0.350` built in (since v4.5.5-heath.20). Both have `pc-slope` (default in Heath: `1` with the networks of v4.5.5-heath.24, where the slopes of `eval.dat.mpc` are used, else `1.3,12`). The default of `lazy` is `auto` in Heath, `0` in the C version.
 - **Evaluation files**: each build needs the `eval.dat` of Heath of its slot count (in the release ZIP of that build). The `eval.dat` of eval2 (`bin/data/eval.dat` of the repository) and that of Edax 4.5 are read with a warning, and the evaluation is then wrong.
 - **Strength** (v4.5.5-newedax.13, 64 slots, games without a book from random openings, each played with both colours): +60.2 Elo against eval2 (v4.5.5-newedax.12; one thread each, 30 s a game a side, 1,102 games); +23.2 Elo against Egaroucid (tournament branch, 120 s a game, 8 threads, 180 games). See the [release notes](RELEASE-NOTES.md).
 - **Speed** (eval2, up to v4.5.5-newedax.12; Windows, against the C release eval2.6): `wEdax-x86-64-v4.exe` is slightly faster; the x64 standard and x86 builds are as fast or faster; **`wEdax-x86-64-v3.exe` is about 1 % slower**.
@@ -74,7 +76,7 @@ Heath（旧名 newedax）は、オセロのエンジン [Edax 4.5.5 nikque](http
 - v4.5.5-newedax.13 から、評価関数を 64 枠（と 48 枠の版）で学習し直した新しいものにしました。
 - v4.5.5-heath.24 から、64 枠の版に、評価値を直す小さなニューラルネットワーク（NNUE）を足しました。
 - 同じ持ち時間で、eval2 の評価関数より約 60 Elo 強くなりました。
-- book のメモリは C 版より少なくて済みます。
+- book の 1 局面は 64 ビット環境で 40 バイトです（v4.5.5-nikque.37 までの C 版の 48 バイトより少なく、v4.5.5-nikque.38 以降の C 版は 32 バイトです）。
 
 [ダウンロード](https://github.com/Nikque/Heath/releases/latest) · [マニュアル](manual/ja/README.md) · [修正一覧](RELEASE-NOTES.ja.md) · [テストと実測の記録](docs/validation/newedax.ja.md)
 
@@ -100,8 +102,8 @@ Linux・macOS 用の実行ファイルは C 版（[edax-reversi-AVX の Releases
 
 ### C 版との違い
 
-- **メモリ**：book の1局面は40バイトです（C版は48バイト）。649万局面を1スレッドで読み込んで保存したとき、最大使用量は665→364 MiB、別の格納順では408→362 MiBでした。削減率は11〜45%です。比較対象は nikque.17 と、newedax.1 のタグより45コミット前の `f8b4d1f` です。[計測記録](docs/port/MEASURE-1.md)
-- **設定**：`book-format`（保存する book の形式。`1`・`2`・`auto`）、`keep-hash`、`book-leaf-parity`、`score-decimals`、NNUE と probcut のファイルの設定（`nnue`・`nnue-lo`・`nnue-lazy`・`pc-file`・`pc-tt`）は Heath だけにあります。`probcut-model`・`pc-slope`・`pc-dev`・`pc-mob` は C 版だけにあります。Heath は v4.5.5-heath.20 から、probcut の型 `refit` と、`pc-slope 1.3,12`・`pc-dev 2,0.04,0.75`・`pc-mob 2.219,-0.184,-0.350` の値を作り付けで使います。v4.5.5-heath.24 の NNUE を使うときは、`pc-slope` は `1` で、`eval.dat.mpc` の傾きを使います。`lazy` の既定は Heath が `auto`、C 版が `0` です。
+- **メモリ**：book の 1 局面は 40 バイトです（v4.5.5-nikque.37 までの C 版は 48 バイト、v4.5.5-nikque.38 以降の C 版は 32 バイト）。649万局面を1スレッドで読み込んで保存したとき、最大使用量は665→364 MiB、別の格納順では408→362 MiBでした。削減率は11〜45%です。比較対象は nikque.17 と、newedax.1 のタグより45コミット前の `f8b4d1f` です。[計測記録](docs/port/MEASURE-1.md)
+- **設定**：`book-format`（保存する book の形式。`1`・`2`・`auto`）、`keep-hash`、`book-leaf-parity`、`score-decimals`、NNUE と probcut のファイルの設定（`nnue`・`nnue-lo`・`nnue-lazy`・`pc-file`・`pc-tt`）は Heath だけにあります。`probcut-model`・`pc-dev`・`pc-mob` は C 版だけにあります。Heath は v4.5.5-heath.20 から、probcut の型 `refit` と、`pc-dev 2,0.04,0.75`・`pc-mob 2.219,-0.184,-0.350` の値を作り付けで使います。`pc-slope` はどちらにもあります（Heath の既定は v4.5.5-heath.24 の NNUE を使うときは `1` で `eval.dat.mpc` の傾きを使い、使わないときは `1.3,12`）。`lazy` の既定は Heath が `auto`、C 版が `0` です。
 - **評価ファイル**：ビルドには、その枠の数の Heath の `eval.dat`（そのビルドの Release の ZIP のもの）が要ります。eval2 の `eval.dat`（リポジトリの `bin/data/eval.dat`）と Edax 4.5 のものは、警告を出して読みますが、評価が正しくなりません。
 - **強さ**（v4.5.5-newedax.13、64 枠。book なし、ランダムな開始局面から先手・後手を入れ替えて対局）：eval2（v4.5.5-newedax.12）に +60.2 Elo（双方 1 スレッド、1 局 30 秒ずつ、1,102 局）、Egaroucid（大会用の枝、1 局 120 秒、8 スレッド、180 局）に +23.2 Elo。[修正一覧](RELEASE-NOTES.ja.md)を見てください。
 - **速さ**（eval2、v4.5.5-newedax.12 まで。Windows、C 版 eval2.6 の配布物と比較）：`wEdax-x86-64-v4.exe` はわずかに速く、x64 標準版・x86 版は同じか速い。**`wEdax-x86-64-v3.exe` は約 1% 遅い**です。

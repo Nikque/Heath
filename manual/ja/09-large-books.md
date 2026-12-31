@@ -12,7 +12,7 @@
 - Windows
 - level 18・深さ 40 の book（約 6 億 6 千万局面、ファイル約 29GB）
 
-**この章の数字は C 版（Edax 4.5.5 nikque）で測ったもので、Heath では測っていません。** たとえば `book deviate2 5 5` の最大 33.4GB は v4.5.5-nikque.13（32 スレッド、level 18）の値です。Heath は book の 1 局面を 40 バイト（C 版は 48 バイト）で持つので、book そのもののメモリは少なくて済みます。Heath ではこの book を測っていません。
+**この章の数字は C 版（Edax 4.5.5 nikque）で測ったもので、Heath では測っていません。** たとえば `book deviate2 5 5` の最大 33.4GB は v4.5.5-nikque.13（32 スレッド、level 18）の値です。Heath は book の 1 局面を 40 バイト（v4.5.5-nikque.37 までの C 版は 48 バイト、v4.5.5-nikque.38 以降の C 版は 32 バイト）で持ちます。Heath ではこの book を測っていません。
 
 ## 9.1 メモリ
 

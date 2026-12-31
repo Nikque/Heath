@@ -89,7 +89,7 @@ void usage(void)
 		" -cassio Cassio protocol.\n"
 		" -solve <problem_file>    Automatic problem solver/checker.\n"
 		" -wtest <wthor_file>      Test edax using WThor's theoric score.\n"
-		" -count <level>           Count positions up to <level>.\n"
+		" -count <games|positions|shapes> <level> [6x6] Count games, positions or shapes up to <level>.\n"
 		" -book-convert <in> <out> Convert a book file (into the form of -book-format; auto: into the other form).\n"
 		" -eval-convert <in> <out> Convert an evaluation file (form 1 into form 2, form 2 into form 1).\n");
 	options_usage();
