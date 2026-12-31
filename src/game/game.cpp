@@ -451,6 +451,10 @@ static bool ascii_is_alnum(const unsigned char c)
 /** @return true if s (non-space text after at least one move) looks like an unplayable or bad move rather than trailing text. */
 static bool text_remainder_is_move(const char *line, const char *s)
 {
+	if ((unsigned char) *s == 26) { // Ctrl-Z: the end mark of an old text file, unless something follows it
+		while (*s && ((unsigned char) *s == 26 || isspace((unsigned char) *s))) ++s;
+		return *s != '\0';
+	}
 	if (s == line && (ascii_is_alnum((unsigned char) *s) || *s == '@')) return true;
 	const int x = string_to_coordinate(s);
 	if (x >= A1 && x <= H8) return true;

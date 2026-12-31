@@ -253,6 +253,7 @@ endif
 #EXE & LIBS
 ifeq ($(OS),linux)
 	EXE = lEdax-$(ARCH)
+	CFLAGS += -D_FILE_OFFSET_BITS=64
  	LIBS += -lrt -lpthread
 endif
 ifeq ($(OS),android)

@@ -190,8 +190,8 @@ bool play_load(Play *play, const char *file)
 		sprintf(play->error_message, "Unknown game format extension: %s\n", ext);
 		return false;
 	}
-	// PGN lookahead restores the stream position; Windows text mode miscomputes positions on LF-only files.
-	f = file_open(file, !load || load == game_import_pgn_status ? "rb" : "r");
+	// Binary mode avoids Windows text-mode position drift (PGN lookahead) and mid-file Ctrl-Z truncation.
+	f = file_open(file, "rb");
 	if (f == NULL) {
 		snprintf(play->error_message, PLAY_MESSAGE_MAX_LENGTH, "Cannot open file %s\n", file); // the name can be longer than the message
 		return false;
@@ -273,7 +273,12 @@ void play_save(Play *play, const char *file)
 	if (string_is(ext, ".sgf")) game_save_sgf(&game, f, true);
 	else save(&game, f);
 
-	bool ok = !ferror(f);
+	bool ok = fflush(f) == 0 && !ferror(f);
+#ifdef _WIN32
+	if (ok && _commit(_fileno(f)) != 0) ok = false;
+#else
+	if (ok && fsync(fileno(f)) != 0) ok = false;
+#endif
 	if (fclose(f) != 0) ok = false;
 	if (ok && !file_replace(tmp_file, file)) ok = false;
 	if (!ok) {

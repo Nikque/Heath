@@ -258,11 +258,11 @@ static void wthor_players_load(WthorBase *base, const char *file, const char *ne
 			warn("Cannot allocate Wthor players' array\n");
 		}
 
-		if (new_games && (getc(f) != EOF || ferror(f))) {
-			warn("Cannot rewrite %s: unexpected data after the players or read error\n", file);
-			base->n_players = 0;
-		} else if (r != base->n_players) {
+		if (r != base->n_players) {
 	        warn("Error while reading Wthor players' file %s %d/%d\n", file, r, base->n_players);
+			base->n_players = 0;
+		} else if (new_games && (getc(f) != EOF || ferror(f))) {
+			warn("Cannot rewrite %s: unexpected data after the players or read error\n", file);
 			base->n_players = 0;
 		}
 	}
@@ -1812,7 +1812,7 @@ bool base_can_replace(const char *file)
 		return false;
 	}
 	fclose(f);
-	return true;
+	return wthor_can_rewrite(file);
 }
 
 /**
